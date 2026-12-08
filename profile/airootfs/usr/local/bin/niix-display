@@ -1,0 +1,519 @@
+#!/usr/bin/python3 -I
+import glob
+import json
+import os
+import sys
+import time
+
+from gi.repository import Gio, GLib
+
+STATE_DIR = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "niix")
+STATE_FILE = os.path.join(STATE_DIR, "display-setup-gnome.json")
+CONF_FILE = "/etc/niix/display.conf"
+GPU_STATE = "/run/niix/gpu.state"
+VRR_RATE_FILE = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "niix-vrr-rate")
+BUS_NAME = "org.gnome.Mutter.DisplayConfig"
+OBJ_PATH = "/org/gnome/Mutter/DisplayConfig"
+
+PROPER_DRIVERS = {"amdgpu", "radeon", "i915", "xe", "nvidia", "nouveau"}
+ON_MOTHERBOARD = (
+    "This monitor is plugged into the motherboard. Plug it into the "
+    "graphics card's ports instead - that also makes games much faster."
+)
+
+
+def log(msg):
+    print("niix-display: " + msg, flush=True)
+
+
+def notify(title, body):
+    try:
+        Gio.Subprocess.new(
+            ["notify-send", "-a", "niixaOS", "-i", "video-display", title, body],
+            Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_SILENCE,
+        )
+    except GLib.Error:
+        pass
+
+
+def read_conf():
+    conf = {"VRR": "on"}
+    try:
+        with open(CONF_FILE) as fh:
+            for line in fh:
+                line = line.split("#", 1)[0].strip()
+                if "=" in line:
+                    key, value = line.split("=", 1)
+                    conf[key.strip()] = value.strip().strip("\"'").lower()
+    except OSError:
+        pass
+    return conf
+
+
+def load_state():
+    try:
+        with open(STATE_FILE) as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(state):
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        tmp = STATE_FILE + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump(state, fh, indent=1, sort_keys=True)
+        os.replace(tmp, STATE_FILE)
+    except OSError as exc:
+        log("could not save state: %s" % exc)
+
+
+def bus():
+    return Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+
+def get_state():
+    try:
+        reply = bus().call_sync(
+            BUS_NAME, OBJ_PATH, BUS_NAME, "GetCurrentState", None, None, Gio.DBusCallFlags.NONE, 10000, None
+        )
+    except GLib.Error as exc:
+        raise RuntimeError("GNOME's display settings didn't answer (%s)" % exc.message)
+    serial, mons, logical, props = reply.unpack()
+    monitors = []
+    for (connector, vendor, product, mserial), modes, mprops in mons:
+        offered = []
+        current = None
+        for mode_id, w, h, rate, pref_scale, scales, modeprops in modes:
+            m = {
+                "id": mode_id,
+                "w": w,
+                "h": h,
+                "rate": rate,
+                "preferred_scale": pref_scale,
+                "scales": list(scales),
+                "vrr": modeprops.get("refresh-rate-mode") == "variable",
+                "preferred": bool(modeprops.get("is-preferred")),
+            }
+            offered.append(m)
+            if modeprops.get("is-current"):
+                current = m
+        monitors.append(
+            {
+                "name": connector,
+                "spec": (connector, vendor, product, mserial),
+                "description": mprops.get("display-name") or ("%s %s" % (vendor, product)).strip(),
+                "modes": offered,
+                "current": current,
+                "builtin": bool(mprops.get("is-builtin")),
+                "color_mode": mprops.get("color-mode"),
+                "color_modes": list(mprops.get("supported-color-modes") or []),
+                "for_lease": bool(mprops.get("is-for-lease")),
+            }
+        )
+    logical_monitors = []
+    for x, y, scale, transform, primary, specs, _lprops in logical:
+        logical_monitors.append(
+            {
+                "x": x,
+                "y": y,
+                "scale": scale,
+                "transform": transform,
+                "primary": primary,
+                "connectors": [s[0] for s in specs],
+            }
+        )
+    return serial, monitors, logical_monitors, props
+
+
+def mode_text(m):
+    return "%dx%d @ %.2f Hz%s" % (m["w"], m["h"], m["rate"], " (VRR)" if m.get("vrr") else "") if m else "off"
+
+
+def supports_vrr(mon):
+    return any(m["vrr"] for m in mon["modes"])
+
+
+def best_mode(mon, want_vrr):
+    modes = mon["modes"]
+    if not modes:
+        return None
+    native = max(modes, key=lambda m: m["w"] * m["h"])
+    same = [m for m in modes if (m["w"], m["h"]) == (native["w"], native["h"])]
+    top = max(m["rate"] for m in same)
+    fastest = [m for m in same if abs(m["rate"] - top) < 0.5]
+    for m in fastest:
+        if m["vrr"] == want_vrr:
+            return m
+    return fastest[0]
+
+
+def sysfs_paths(connector):
+    return glob.glob("/sys/class/drm/card*-%s" % connector)
+
+
+def edid(connector):
+    for path in sysfs_paths(connector):
+        try:
+            with open(os.path.join(path, "edid"), "rb") as fh:
+                data = fh.read()
+        except OSError:
+            continue
+        if len(data) >= 128 and data[:8] == b"\x00\xff\xff\xff\xff\xff\xff\x00":
+            return data
+    return b""
+
+
+def monitor_key(connector):
+    data = edid(connector)
+    if not data:
+        return "port|" + connector
+    maker = data[8:10].hex()
+    product = data[10:12].hex()
+    serial = data[12:16].hex()
+    name = ""
+    for start in range(54, 126, 18):
+        block = data[start : start + 18]
+        if block[0:3] == b"\x00\x00\x00" and block[3] in (0xFC, 0xFF):
+            text = block[5:18].split(b"\n", 1)[0].decode("ascii", "replace").strip()
+            if block[3] == 0xFF and text:
+                serial = text
+            elif block[3] == 0xFC:
+                name = text
+    if serial.strip("0") == "":
+        serial = "port:" + connector
+    return "|".join((maker, product, name, serial))
+
+
+def edid_max_refresh(connector):
+    data = edid(connector)
+    best = 0
+    for start in range(54, 126, 18):
+        block = data[start : start + 18]
+        if len(block) == 18 and block[0:3] == b"\x00\x00\x00" and block[3] == 0xFD:
+            best = max(best, block[6] + (255 if block[4] & 0x02 else 0))
+    return best
+
+
+def connector_info(connector):
+    for path in sysfs_paths(connector):
+        card = os.path.basename(path).split("-", 1)[0]
+        dev = os.path.realpath("/sys/class/drm/%s/device" % card)
+        driver = ""
+        if os.path.exists(os.path.join(dev, "driver")):
+            driver = os.path.basename(os.path.realpath(os.path.join(dev, "driver")))
+        return driver, os.path.basename(dev)
+    return "", ""
+
+
+def forced_gpu_slot():
+    try:
+        with open(GPU_STATE) as fh:
+            values = dict(line.strip().split("=", 1) for line in fh if "=" in line)
+    except OSError:
+        return ""
+    return values.get("slot", "") if values.get("mode") == "forced" else ""
+
+
+def why_only_60(connector, best_rate):
+    driver, slot = connector_info(connector)
+    if driver and driver not in PROPER_DRIVERS:
+        return (
+            "The graphics driver isn't running, so the screen uses a basic "
+            "fallback mode. Restart once; if it stays, run 'niix-gpu status'."
+        )
+    strong = forced_gpu_slot()
+    if strong and slot and slot != strong:
+        return ON_MOTHERBOARD
+    if connector.startswith("HDMI"):
+        return (
+            "The HDMI cable or port only carries %d Hz at this resolution. Use "
+            "DisplayPort, or a cable marked 'High Speed' / HDMI 2.0 or newer." % round(best_rate)
+        )
+    return (
+        "The cable or port only carries %d Hz at this resolution. Try another "
+        "cable (DisplayPort 1.4 or newer) or another port on the graphics card." % round(best_rate)
+    )
+
+
+def native_held_back(connector, native, fast):
+    driver, slot = connector_info(connector)
+    strong = forced_gpu_slot()
+    w, h, rate = native
+    lower = "%dx%d at %.0f Hz" % fast
+    if strong and slot and slot != strong:
+        return ON_MOTHERBOARD
+    if connector.startswith("HDMI") and driver in ("amdgpu", "radeon"):
+        return (
+            "%dx%d only runs at %.0f Hz over HDMI: AMD's Linux driver has no HDMI 2.1, "
+            "and HDMI 2.0 can't carry more. Use a DisplayPort cable for the full refresh "
+            "rate at %dx%d - or pick %s in Settings -> Displays." % (w, h, rate, w, h, lower)
+        )
+    if connector.startswith("HDMI"):
+        return (
+            "%dx%d only runs at %.0f Hz on this HDMI link. Higher needs the monitor's "
+            "HDMI 2.1 port and an 'Ultra High Speed' cable - or use DisplayPort. Until "
+            "then, %s is available in Settings -> Displays." % (w, h, rate, lower)
+        )
+    return (
+        "%dx%d only runs at %.0f Hz on this link. Try a DisplayPort 1.4 (or newer) "
+        "cable, or another port on the graphics card - or pick %s in Settings -> Displays."
+        % (w, h, rate, lower)
+    )
+
+
+def refresh_problem(mon):
+    connector = mon["name"]
+    offered = [(m["w"], m["h"], m["rate"]) for m in mon["modes"]]
+    if not offered:
+        return None
+    top = max(m[2] for m in offered)
+    capable = edid_max_refresh(connector)
+    if capable >= 100 and top < 75:
+        return (
+            "limited to %.0f Hz" % top,
+            "This monitor supports up to %d Hz. %s" % (capable, why_only_60(connector, top)),
+        )
+    native = max(offered, key=lambda m: m[0] * m[1])
+    native_rate = max(m[2] for m in offered if (m[0], m[1]) == (native[0], native[1]))
+    if native_rate < 75 and top >= 100:
+        fastest = max(offered, key=lambda m: m[2])
+        return (
+            "at %.0f Hz at full resolution" % native_rate,
+            native_held_back(connector, (native[0], native[1], native_rate), fastest),
+        )
+    return None
+
+
+def write_file(path, text):
+    try:
+        if text:
+            with open(path + ".tmp", "w") as fh:
+                fh.write(text + "\n")
+            os.replace(path + ".tmp", path)
+        elif os.path.exists(path):
+            os.remove(path)
+    except OSError:
+        pass
+
+
+def write_vrr_rate(monitors, logical):
+    primary = next((lm for lm in logical if lm["primary"]), logical[0] if logical else None)
+    rate = 0
+    if primary:
+        mon = next((m for m in monitors if m["name"] in primary["connectors"]), None)
+        if mon and mon["current"] and mon["current"]["vrr"]:
+            rate = int(mon["current"]["rate"] + 0.5)
+    write_file(VRR_RATE_FILE, str(rate) if rate else "")
+
+
+def logical_size(mode, scale, layout_mode, transform):
+    w, h = mode["w"], mode["h"]
+    if transform in (1, 3, 5, 7):
+        w, h = h, w
+    if layout_mode == 1:
+        return int(round(w / scale)), int(round(h / scale))
+    return w, h
+
+
+def apply(serial, monitors, logical, props, choice):
+    layout_mode = props.get("layout-mode", 1)
+    by_name = {m["name"]: m for m in monitors}
+
+    def build(relayout):
+        lms = []
+        x_next = 0
+        for lm in sorted(logical, key=lambda lm: (lm["x"], lm["y"])):
+            entries = []
+            size = None
+            scale = lm["scale"]
+            for conn in lm["connectors"]:
+                mon = by_name.get(conn)
+                if mon is None:
+                    continue
+                mode = choice.get(conn) or mon["current"]
+                if mode is None:
+                    continue
+                if mode["scales"] and not any(abs(scale - s) < 0.001 for s in mode["scales"]):
+                    scale = mode["preferred_scale"]
+                entries.append((conn, mode["id"], {}))
+                size = size or logical_size(mode, scale, layout_mode, lm["transform"])
+            if not entries:
+                continue
+            x, y = (x_next, 0) if relayout else (lm["x"], lm["y"])
+            x_next += size[0] if size else 0
+            lms.append((x, y, scale, lm["transform"], lm["primary"], entries))
+        return lms
+
+    def call(method, lms):
+        variant = GLib.Variant(
+            "(uua(iiduba(ssa{sv}))a{sv})",
+            (
+                serial,
+                method,
+                [(x, y, sc, tr, pr, [(c, mid, p) for c, mid, p in ent]) for x, y, sc, tr, pr, ent in lms],
+                {"layout-mode": GLib.Variant("u", layout_mode)} if "layout-mode" in props else {},
+            ),
+        )
+        bus().call_sync(
+            BUS_NAME,
+            OBJ_PATH,
+            BUS_NAME,
+            "ApplyMonitorsConfig",
+            variant,
+            None,
+            Gio.DBusCallFlags.NONE,
+            15000,
+            None,
+        )
+
+    for relayout in (False, True):
+        lms = build(relayout)
+        try:
+            call(0, lms)
+        except GLib.Error:
+            continue
+        try:
+            call(2, lms)
+            return True
+        except GLib.Error as exc:
+            log("GNOME didn't take the new modes: %s" % exc.message)
+            return False
+    log("GNOME refused the new modes (kept as they are)")
+    return False
+
+
+def setup(force=False):
+    want_vrr = read_conf().get("VRR", "on") != "off"
+    serial, monitors, logical, props = get_state()
+    enabled = {c for lm in logical for c in lm["connectors"]}
+    monitors_on = [m for m in monitors if m["name"] in enabled and not m["for_lease"]]
+    saved = load_state()
+    new = [m for m in monitors_on if force or monitor_key(m["name"]) not in saved]
+    choice = {}
+    for mon in new:
+        name = mon["name"]
+        saved[monitor_key(name)] = {"connector": name, "seen": int(time.time())}
+        problem = refresh_problem(mon)
+        if problem:
+            log("%s is %s: %s" % (name, problem[0], problem[1]))
+            notify("%s is %s" % (name, problem[0]), problem[1])
+        want = best_mode(mon, want_vrr)
+        if want and (mon["current"] is None or want["id"] != mon["current"]["id"]):
+            choice[name] = want
+            log("%s: %s -> %s" % (name, mode_text(mon["current"]), mode_text(want)))
+        else:
+            log("%s: %s" % (name, mode_text(mon["current"])))
+    if choice:
+        apply(serial, monitors, logical, props, choice)
+        serial, monitors, logical, props = get_state()
+    if new:
+        save_state(saved)
+    write_vrr_rate(monitors, logical)
+
+
+def status():
+    _serial, monitors, logical, _props = get_state()
+    primary = next((lm for lm in logical if lm["primary"]), None)
+    for mon in monitors:
+        name = mon["name"]
+        lm = next((lm for lm in logical if name in lm["connectors"]), None)
+        fastest = max((m["rate"] for m in mon["modes"]), default=0)
+        capable = edid_max_refresh(name)
+        driver, slot = connector_info(name)
+        main = primary is not None and lm is primary and len(logical) > 1
+        print("%s%s  %s" % (name, "  (main monitor)" if main else "", mon["description"]))
+        if mon["for_lease"]:
+            print("  in use      by a VR headset (leased)")
+        else:
+            print(
+                "  in use      "
+                + mode_text(mon["current"] if lm else None)
+                + ("  x%.2f" % lm["scale"] if lm else "")
+            )
+        print("  fastest     %.2f Hz offered" % fastest)
+        print(
+            "  VRR         %s"
+            % (
+                ("on (full-screen games)" if mon["current"] and mon["current"]["vrr"] else "supported - off")
+                if supports_vrr(mon)
+                else "not supported"
+            )
+        )
+        print(
+            "  HDR         %s"
+            % (
+                ("on" if mon["color_mode"] == 1 else "supported - Settings -> Displays")
+                if 1 in mon["color_modes"]
+                else "not supported"
+            )
+        )
+        if capable:
+            print("  monitor     up to %d Hz (EDID)" % capable)
+        print("  GPU         %s %s" % (driver or "?", slot))
+        problem = refresh_problem(mon)
+        if problem:
+            print("  !           " + problem[1])
+        print()
+
+
+def watch():
+    for attempt in range(15):
+        try:
+            setup()
+            break
+        except RuntimeError as exc:
+            if attempt == 14:
+                log(str(exc))
+            time.sleep(2)
+    loop = GLib.MainLoop()
+    pending = {"id": 0}
+
+    def run_setup():
+        pending["id"] = 0
+        try:
+            setup()
+        except RuntimeError as exc:
+            log(str(exc))
+        return GLib.SOURCE_REMOVE
+
+    def changed(*_args):
+        if pending["id"]:
+            GLib.source_remove(pending["id"])
+        pending["id"] = GLib.timeout_add_seconds(3, run_setup)
+
+    try:
+        bus().signal_subscribe(
+            BUS_NAME, BUS_NAME, "MonitorsChanged", OBJ_PATH, None, Gio.DBusSignalFlags.NONE, changed
+        )
+    except GLib.Error as exc:
+        log("cannot watch for monitors: %s" % exc.message)
+        return 1
+    loop.run()
+    return 0
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "watch"
+    if cmd not in ("watch", "status", "reset"):
+        print("Usage: niix-display [watch|status|reset]", file=sys.stderr)
+        return 1
+    try:
+        if cmd == "watch":
+            return watch()
+        if cmd == "status":
+            status()
+            return 0
+        save_state({})
+        setup(force=True)
+        print("Every connected monitor was set up again.")
+        return 0
+    except RuntimeError as exc:
+        print("niix-display: %s" % exc, file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

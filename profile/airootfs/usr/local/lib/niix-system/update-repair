@@ -1,0 +1,49 @@
+#!/bin/bash
+
+set -uo pipefail
+
+TAG=niix-update-repair
+MARK=${NIIX_MARK:-/run/niix/update-retried}
+log() {
+    echo "$*"
+    logger -t "$TAG" "$*" 2>/dev/null || true
+}
+tell() { "${NIIX_UPDATE_NOTIFY:-/usr/local/lib/niix-system/update-notify}" failed; }
+
+if [ -e "$MARK" ] && [ -z "$(find "$MARK" -mmin +360 2>/dev/null)" ]; then
+    log "the update failed again after a repair - telling the user"
+    tell
+    exit 0
+fi
+mkdir -p "${MARK%/*}" && touch "$MARK"
+
+if [ -e /var/lib/pacman/db.lck ] && ! pgrep -x pacman >/dev/null; then
+    log "removing a leftover pacman lock"
+    rm -f /var/lib/pacman/db.lck
+fi
+
+"${NIIX_SPACE_GUARD:-/usr/local/lib/niix-system/space-guard}" check
+
+pacman-key --populate archlinux cachyos >/dev/null 2>&1
+
+if ! timeout 180 pacman -Sy --noconfirm >/dev/null 2>&1 && command -v reflector >/dev/null; then
+    cp -f /etc/pacman.d/mirrorlist /etc/pacman.d/mirrorlist.niix-old 2>/dev/null
+    if timeout 120 reflector --protocol https --latest 20 --age 24 --sort rate \
+        --save /etc/pacman.d/mirrorlist.niix-new >/dev/null 2>&1 \
+        && grep '^Server' /etc/pacman.d/mirrorlist.niix-new >/dev/null; then
+        mv -f /etc/pacman.d/mirrorlist.niix-new /etc/pacman.d/mirrorlist
+        log "the Arch mirror list was renewed"
+    else
+        rm -f /etc/pacman.d/mirrorlist.niix-new
+    fi
+fi
+
+log "trying the update once more"
+if systemctl start niixarch-update.service; then
+    log "the update worked after the repair"
+    rm -f "$MARK"
+    exit 0
+fi
+log "the update failed again - telling the user"
+tell
+exit 0

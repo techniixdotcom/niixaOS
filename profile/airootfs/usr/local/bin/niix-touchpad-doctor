@@ -1,0 +1,1632 @@
+#!/usr/bin/python3 -I
+import array
+import ctypes
+import datetime
+import errno
+import fcntl
+import glob
+import os
+import pwd
+import re
+import select
+import shutil
+import struct
+import subprocess
+import sys
+import time
+
+SYS = os.environ.get("NIIX_SYSFS", "/sys")
+PROC = os.environ.get("NIIX_PROCFS", "/proc")
+TEST_SECONDS = int(os.environ.get("NIIX_TEST_SECONDS", 8))
+IRQ_MOVED = False
+IRQ_START = IRQ_END = None
+PLAIN_WORKED = False
+FOLD_SECONDS = int(os.environ.get("NIIX_FOLD_SECONDS", 12))
+HANDS_OFF_SECONDS = int(os.environ.get("NIIX_HANDS_OFF_SECONDS", 3))
+
+
+class Log:
+    def __init__(self, path):
+        self.path = path
+        self.fh = open(path, "w", encoding="utf-8", buffering=1)
+        self.t0 = time.monotonic()
+
+    def write(self, text, show=True):
+        stamp = datetime.datetime.now().strftime("%H:%M:%S.%f")[:-3]
+        since = time.monotonic() - self.t0
+        for line in str(text).splitlines() or [""]:
+            self.fh.write(f"{stamp} +{since:7.1f}s  {line}\n")
+            if show:
+                print(line, flush=True)
+        self.fh.flush()
+        try:
+            os.fsync(self.fh.fileno())
+        except OSError:
+            pass
+
+    def section(self, title):
+        self.write("")
+        self.write("=" * 70)
+        self.write(f"== {title}")
+        self.write("=" * 70)
+
+
+LOG = None
+
+
+def say(text="", show=True):
+    LOG.write(text, show)
+
+
+def run(cmd, show=False, timeout=20, env=None, user=None):
+    shown = cmd if isinstance(cmd, str) else " ".join(cmd)
+    say(f"$ {shown}", show)
+    if user:
+        cmd = ["runuser", "-u", user, "--"] + (["sh", "-c", cmd] if isinstance(cmd, str) else cmd)
+    try:
+        p = subprocess.run(
+            cmd, shell=isinstance(cmd, str), capture_output=True, text=True, timeout=timeout, env=env
+        )
+        out = (p.stdout + p.stderr).rstrip()
+        if out:
+            say("\n".join("    " + line for line in out.splitlines()), show)
+        if p.returncode:
+            say(f"    (exit code {p.returncode})", show)
+        return out
+    except FileNotFoundError:
+        say("    (command not found)", show)
+    except subprocess.TimeoutExpired:
+        say(f"    (gave up after {timeout} s)", show)
+    except Exception as e:  # noqa: BLE001 - log, never crash
+        say(f"    (failed: {e})", show)
+    return ""
+
+
+def read(path, default=""):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return fh.read().strip()
+    except OSError:
+        return default
+
+
+def write_sys(path, value):
+    say(f"  write {value!r} -> {path}")
+    try:
+        with open(path, "w") as fh:
+            fh.write(value)
+        return True
+    except OSError as e:
+        say(f"    failed: {e.strerror}")
+        return False
+
+
+def ioc(direction, kind, nr, size):
+    return (direction << 30) | (size << 16) | (ord(kind) << 8) | nr
+
+
+EVIOCGRAB = ioc(1, "E", 0x90, 4)
+
+
+def EVIOCGSW(n):
+    return ioc(2, "E", 0x1B, n)
+
+
+HIDIOCGRDESCSIZE = ioc(2, "H", 0x01, 4)
+HIDIOCGRDESC = ioc(2, "H", 0x02, 4 + 4096)
+
+
+def HIDIOCSFEATURE(n):
+    return ioc(3, "H", 0x06, n)
+
+
+def HIDIOCGFEATURE(n):
+    return ioc(3, "H", 0x07, n)
+
+
+def HIDIOCGINPUT(n):
+    return ioc(3, "H", 0x0A, n)
+
+
+INPUT_PROP_POINTER, INPUT_PROP_DIRECT, INPUT_PROP_BUTTONPAD = 0, 1, 2
+SW_LID, SW_TABLET_MODE = 0, 1
+ABS_MT_POSITION_X = 0x35
+
+
+def bits(hexwords):
+    out, words = set(), hexwords.split()
+    for i, word in enumerate(reversed(words)):
+        n = int(word, 16)
+        for b in range(64):
+            if n >> b & 1:
+                out.add(i * 64 + b)
+    return out
+
+
+def input_info(inp):
+    events = glob.glob(os.path.join(inp, "event*"))
+    return {
+        "sys": inp,
+        "name": read(os.path.join(inp, "name")),
+        "event": "/dev/input/" + os.path.basename(events[0]) if events else None,
+        "props": bits(read(os.path.join(inp, "properties"), "0")),
+        "abs": bits(read(os.path.join(inp, "capabilities/abs"), "0")),
+        "rel": bits(read(os.path.join(inp, "capabilities/rel"), "0")),
+        "inhibited": read(os.path.join(inp, "inhibited"), "?"),
+    }
+
+
+def hid_devices():
+    devs = []
+    for d in sorted(glob.glob(os.path.join(SYS, "bus/hid/devices/*"))):
+        m = re.match(r"([0-9A-F]{4}):([0-9A-F]{4}):([0-9A-F]{4})\.", os.path.basename(d), re.I)
+        if not m:
+            continue
+        drv = os.path.realpath(os.path.join(d, "driver"))
+        devs.append(
+            {
+                "sys": d,
+                "id": os.path.basename(d),
+                "bus": int(m.group(1), 16),
+                "vid": m.group(2).lower(),
+                "pid": m.group(3).lower(),
+                "name": dict(
+                    line.split("=", 1) for line in read(os.path.join(d, "uevent")).splitlines() if "=" in line
+                ).get("HID_NAME", ""),
+                "driver": os.path.basename(drv) if os.path.exists(os.path.join(d, "driver")) else None,
+                "inputs": [input_info(i) for i in sorted(glob.glob(os.path.join(d, "input/input*")))],
+                "hidraw": [
+                    "/dev/" + os.path.basename(h) for h in glob.glob(os.path.join(d, "hidraw/hidraw*"))
+                ],
+            }
+        )
+    return devs
+
+
+def is_touchpad(dev, want=None):
+    if want:
+        return (dev["vid"], dev["pid"]) == want
+    for i in dev["inputs"]:
+        if INPUT_PROP_DIRECT in i["props"]:
+            return False
+    for i in dev["inputs"]:
+        if INPUT_PROP_BUTTONPAD in i["props"] or "touchpad" in i["name"].lower():
+            return True
+        if INPUT_PROP_POINTER in i["props"] and ABS_MT_POSITION_X in i["abs"]:
+            return True
+    return (
+        dev["bus"] == 0x18
+        and "touchscreen" not in dev["name"].lower()
+        and any({0, 1} <= i["rel"] or {0, 1} <= i["abs"] for i in dev["inputs"])
+    )
+
+
+def find_touchpads(want=None):
+    pads = [d for d in hid_devices() if is_touchpad(d, want)]
+    return sorted(
+        pads,
+        key=lambda d: (not any(INPUT_PROP_BUTTONPAD in i["props"] for i in d["inputs"]), d["bus"] != 0x18),
+    )
+
+
+def i2c_device_of(dev):
+    path = os.path.realpath(dev["sys"])
+    client = next((p for p in path.split("/") if p.startswith("i2c-") and ":" in p), None)
+    ctrl = next((p for p in path.split("/") if p.startswith("i2c_designware.")), None)
+    bus = next((p for p in path.split("/") if re.fullmatch(r"i2c-\d+", p)), None)
+    return client, bus, ctrl, path
+
+
+def irq_line(client):
+    acpi = client[4:] if client else None
+    for line in read(os.path.join(PROC, "interrupts")).splitlines():
+        if acpi and acpi in line:
+            return line
+    return None
+
+
+def irq_count(client):
+    line = irq_line(client)
+    if not line:
+        return None
+    cpus = len(read(os.path.join(PROC, "interrupts")).splitlines()[0].split())
+    return sum(int(x) for x in line.split()[1 : 1 + cpus] if x.isdigit())
+
+
+DIGITIZER = 0x0D
+WRITE_ONLY = {0x60}
+CHIP = {
+    0x52: "input mode",
+    0x57: "surface switch (touches)",
+    0x58: "button switch (clicks)",
+    0x60: "latency mode",
+}
+
+
+def parse_features(desc):
+    fields, bitlen = {}, {}
+    page = rsize = rcount = rid = 0
+    stack, usages, umin = [], [], None
+    i = 0
+    while i < len(desc):
+        b = desc[i]
+        if b == 0xFE:
+            i += 3 + desc[i + 1]
+            continue
+        size = (0, 1, 2, 4)[b & 3]
+        kind, tag = (b >> 2) & 3, b >> 4
+        data = int.from_bytes(bytes(desc[i + 1 : i + 1 + size]), "little")
+        i += 1 + size
+        if kind == 1:
+            if tag == 0:
+                page = data
+            elif tag == 7:
+                rsize = data
+            elif tag == 8:
+                rid = data
+            elif tag == 9:
+                rcount = data
+            elif tag == 10:
+                stack.append((page, rsize, rcount, rid))
+            elif tag == 11 and stack:
+                page, rsize, rcount, rid = stack.pop()
+        elif kind == 2:
+            full = data if size == 4 else (page << 16) | data
+            if tag == 0:
+                usages.append(full)
+            elif tag == 1:
+                umin = full
+            elif tag == 2 and umin is not None:
+                usages.extend(range(umin, full + 1))
+                umin = None
+        elif kind == 0:
+            if tag == 0xB:
+                start = bitlen.get(rid, 8 if rid else 0)
+                if not data & 1:
+                    for n in range(rcount):
+                        if usages:
+                            fields.setdefault(
+                                usages[min(n, len(usages) - 1)], (rid, start + n * rsize, rsize)
+                            )
+                bitlen[rid] = start + rsize * rcount
+            usages, umin = [], None
+    return fields, {r: (n + 7) // 8 for r, n in bitlen.items()}
+
+
+def input_lengths(desc):
+    bitlen = {}
+    rsize = rcount = rid = 0
+    stack = []
+    i = 0
+    while i < len(desc):
+        b = desc[i]
+        if b == 0xFE:
+            i += 3 + desc[i + 1]
+            continue
+        size = (0, 1, 2, 4)[b & 3]
+        kind, tag = (b >> 2) & 3, b >> 4
+        data = int.from_bytes(bytes(desc[i + 1 : i + 1 + size]), "little")
+        i += 1 + size
+        if kind == 1:
+            if tag == 7:
+                rsize = data
+            elif tag == 8:
+                rid = data
+            elif tag == 9:
+                rcount = data
+            elif tag == 10:
+                stack.append((rsize, rcount, rid))
+            elif tag == 11 and stack:
+                rsize, rcount, rid = stack.pop()
+        elif kind == 0 and tag == 8:
+            bitlen[rid] = bitlen.get(rid, 8 if rid else 0) + rsize * rcount
+    return {r: (n + 7) // 8 for r, n in bitlen.items()}
+
+
+def get_bits(buf, bit, size):
+    return (int.from_bytes(bytes(buf), "little") >> bit) & ((1 << size) - 1)
+
+
+def set_bits(buf, bit, size, value):
+    n = int.from_bytes(bytes(buf), "little")
+    mask = ((1 << size) - 1) << bit
+    return array.array("B", ((n & ~mask) | ((value << bit) & mask)).to_bytes(len(buf), "little"))
+
+
+class Chip:
+    def __init__(self, hidraw):
+        self.fd = os.open(hidraw, os.O_RDWR | os.O_NONBLOCK)
+        size = array.array("i", [0])
+        fcntl.ioctl(self.fd, HIDIOCGRDESCSIZE, size, True)
+        raw = array.array("B", struct.pack("<I", size[0]) + bytes(4096))
+        fcntl.ioctl(self.fd, HIDIOCGRDESC, raw, True)
+        self.desc_len = size[0]
+        self.desc = bytes(raw[4 : 4 + size[0]])
+        self.fields, self.lengths = parse_features(self.desc)
+        self.inputs = input_lengths(self.desc)
+
+    def has(self, usage):
+        return (DIGITIZER << 16 | usage) in self.fields
+
+    def get(self, usage):
+        rid, bit, size = self.fields[DIGITIZER << 16 | usage]
+        buf = array.array("B", [rid] + [0] * (self.lengths[rid] - 1))
+        fcntl.ioctl(self.fd, HIDIOCGFEATURE(len(buf)), buf, True)
+        return get_bits(buf, bit, size), buf
+
+    def set(self, usage, value):
+        rid, bit, size = self.fields[DIGITIZER << 16 | usage]
+        try:
+            if usage in WRITE_ONLY:
+                raise OSError(errno.EINVAL, "write-only")
+            _, buf = self.get(usage)
+        except OSError:
+            buf = array.array("B", [rid] + [0] * (self.lengths[rid] - 1))
+        buf = set_bits(buf, bit, size, value)
+        buf[0] = rid
+        fcntl.ioctl(self.fd, HIDIOCSFEATURE(len(buf)), buf, True)
+
+    def report(self):
+        states = {}
+        for usage, name in CHIP.items():
+            if not self.has(usage):
+                say(f"  {name:28} (this touchpad has no such switch)")
+                continue
+            if usage in WRITE_ONLY:
+                say(f"  {name:28} (set only - not read back)")
+                continue
+            try:
+                v, buf = self.get(usage)
+                states[usage] = v
+                text = (
+                    {0: "mouse (basic)", 3: "touchpad (full)"}.get(v, str(v))
+                    if usage == 0x52
+                    else str(v)
+                    if usage == 0x60
+                    else ("ON" if v else "OFF")
+                )
+                say(f"  {name:28} {text}   (raw report: {bytes(buf).hex(' ')})")
+            except OSError as e:
+                say(f"  {name:28} could not be read: {e.strerror}")
+        return states
+
+    def get_input(self, rid):
+        buf = array.array("B", [rid] + [0] * (self.inputs[rid] - 1))
+        fcntl.ioctl(self.fd, HIDIOCGINPUT(len(buf)), buf, True)
+        return bytes(buf)
+
+    def dump(self):
+        say(f"  report description ({self.desc_len} bytes):", show=False)
+        for i in range(0, len(self.desc), 32):
+            say("    " + self.desc[i : i + 32].hex(" "), show=False)
+        skip = {self.fields[DIGITIZER << 16 | u][0] for u in WRITE_ONLY if self.has(u)}
+        for rid, length in sorted(self.lengths.items()):
+            if rid in skip:
+                say(f"  feature report {rid:3}: (set only - not read)", show=False)
+                continue
+            buf = array.array("B", [rid] + [0] * (length - 1))
+            try:
+                fcntl.ioctl(self.fd, HIDIOCGFEATURE(len(buf)), buf, True)
+                say(f"  feature report {rid:3}: {bytes(buf).hex(' ')}", show=False)
+            except OSError as e:
+                say(f"  feature report {rid:3}: could not be read ({e.strerror})", show=False)
+        for usage, (rid, bit, size) in sorted(self.fields.items(), key=lambda kv: kv[1]):
+            page = usage >> 16
+            label = CHIP.get(usage & 0xFFFF) if page == DIGITIZER else None
+            say(
+                f"  field page {page:#06x} usage {usage & 0xFFFF:#06x} -> report {rid}, bit {bit}, {size} bit(s)"
+                + (f"  ({label})" if label else ""),
+                show=False,
+            )
+
+    def close(self):
+        os.close(self.fd)
+
+
+def countdown(text, seconds):
+    say(text)
+    for s in range(seconds, 0, -1):
+        print(f"\r   {s} ", end="", flush=True)
+        time.sleep(1)
+    print("\r     \r", end="", flush=True)
+
+
+def live_test(label, want):
+    pads = find_touchpads(want)
+    if not pads:
+        say(f"[{label}] the touchpad is not there - nothing to test")
+        return False
+    pad = pads[0]
+    client = i2c_device_of(pad)[0]
+    nodes = [i["event"] for i in pad["inputs"] if i["event"]] + pad["hidraw"]
+    fds = {}
+    for n in nodes:
+        try:
+            fds[os.open(n, os.O_RDONLY | os.O_NONBLOCK)] = n
+        except OSError as e:
+            say(f"  cannot open {n}: {e.strerror}")
+    counts = dict.fromkeys(nodes, 0)
+    before = irq_count(client)
+    print("\a", end="")
+    say("")
+    say(f">>> [{label}] MOVE A FINGER ON THE TOUCHPAD NOW and click it - {TEST_SECONDS} seconds <<<")
+    end = time.time() + TEST_SECONDS
+    while time.time() < end:
+        ready, _, _ = select.select(list(fds), [], [], 0.25)
+        for fd in ready:
+            try:
+                counts[fds[fd]] += len(os.read(fd, 4096))
+            except (BlockingIOError, OSError):
+                pass
+        left = int(end - time.time()) + 1
+        print(f"\r   {left:2d} s   received so far: {sum(counts.values())} bytes ", end="", flush=True)
+    print()
+    for fd in fds:
+        os.close(fd)
+    after = irq_count(client)
+    global IRQ_MOVED
+    if before is not None and after is not None and after > before:
+        IRQ_MOVED = True
+    for n, c in counts.items():
+        say(f"  {n:22} {c} bytes")
+    say(
+        f"  interrupt count: {before} -> {after}"
+        + (f" (+{after - before})" if before is not None and after is not None else "")
+    )
+    alive = any(counts.values())
+    say(
+        f"  RESULT [{label}]: "
+        + ("ALIVE - the touchpad reports touches" if alive else "SILENT - nothing came from the touchpad")
+    )
+    return alive
+
+
+KEY_NAMES = {
+    1: "Esc",
+    29: "LeftCtrl",
+    56: "LeftAlt",
+    97: "RightCtrl",
+    100: "RightAlt",
+    125: "LeftMeta (Win)",
+    126: "RightMeta",
+    59: "F1",
+    60: "F2",
+    61: "F3",
+    62: "F4",
+    63: "F5",
+    64: "F6",
+    65: "F7",
+    66: "F8",
+    67: "F9",
+    68: "F10",
+    87: "F11",
+    88: "F12",
+    183: "F13",
+    184: "F14",
+    185: "F15",
+    186: "F16",
+    187: "F17",
+    188: "F18",
+    189: "F19",
+    191: "F21",
+    192: "F22",
+    193: "F23",
+    194: "F24",
+    113: "Mute",
+    114: "VolumeDown",
+    115: "VolumeUp",
+    116: "Power",
+    142: "Sleep",
+    143: "WakeUp",
+    148: "Prog1",
+    149: "Prog2",
+    152: "ScreenLock",
+    163: "NextSong",
+    164: "PlayPause",
+    165: "PreviousSong",
+    171: "Config",
+    172: "HomePage",
+    190: "F20 (mic mute)",
+    203: "Prog4",
+    210: "Print",
+    212: "Camera",
+    224: "BrightnessDown",
+    225: "BrightnessUp",
+    227: "SwitchVideoMode",
+    229: "KbdIllumToggle",
+    230: "KbdIllumDown",
+    231: "KbdIllumUp",
+    237: "Bluetooth",
+    238: "WLAN",
+    240: "Unknown",
+    246: "WWAN",
+    247: "RFKill",
+    248: "MicMute",
+    431: "DisplayToggle",
+    464: "Fn",
+    465: "Fn+Esc (Fn lock)",
+    530: "TOUCHPAD TOGGLE",
+    531: "TOUCHPAD ON",
+    532: "TOUCHPAD OFF",
+    560: "ALS toggle",
+    586: "EmojiPicker",
+    0x279: "Selective screenshot",
+    0x2A0: "Rotate lock",
+    0x231: "RotateDisplay",
+}
+EVENT = struct.Struct("llHHi")
+
+
+def key_devices(skip):
+    out = {}
+    for inp in sorted(glob.glob(os.path.join(SYS, "class/input/input*"))):
+        ev = glob.glob(os.path.join(inp, "event*"))
+        if not ev or not bits(read(os.path.join(inp, "capabilities/key"), "0")):
+            continue
+        node = "/dev/input/" + os.path.basename(ev[0])
+        if node in skip or INPUT_PROP_DIRECT in bits(read(os.path.join(inp, "properties"), "0")):
+            continue
+        try:
+            out[os.open(node, os.O_RDONLY | os.O_NONBLOCK)] = read(os.path.join(inp, "name"))
+        except OSError:
+            pass
+    return out
+
+
+def kmsg_reader():
+    try:
+        fd = os.open("/dev/kmsg", os.O_RDONLY | os.O_NONBLOCK)
+        os.lseek(fd, 0, os.SEEK_END)
+        return fd
+    except OSError:
+        return None
+
+
+def watch(want, seconds):
+    LOG.section(f"Watch mode - {seconds} seconds")
+    pads = find_touchpads(want)
+    if not pads:
+        say("The touchpad is not there.")
+        return False
+    pad = pads[0]
+    client = i2c_device_of(pad)[0]
+    fds = {}
+    for n in [i["event"] for i in pad["inputs"] if i["event"]] + pad["hidraw"]:
+        try:
+            fds[os.open(n, os.O_RDONLY | os.O_NONBLOCK)] = n
+        except OSError as e:
+            say(f"  cannot open {n}: {e.strerror}")
+    keys = key_devices(set(fds.values()))
+    kmsg = kmsg_reader()
+    say("Every second shows what the touchpad sent, and every key the laptop sends.")
+    say("Meanwhile, keep a finger moving on the touchpad and try, a few seconds apart:")
+    say("  - Fn + Esc (several times)")
+    say("  - Fn + each F key, one after the other (F1 ... F12)")
+    say("  - each F key WITHOUT Fn, one after the other")
+    say("  - fold the screen all the way over and back; close the lid 5 s and open it")
+    say(f"Listening to the keys of: {', '.join(sorted(set(keys.values()))) or 'nothing'}")
+    say("Ctrl+C stops early.")
+    print("\a", end="")
+    total, alive_at = 0, None
+    start = time.time()
+    try:
+        while time.time() - start < seconds:
+            second_end = time.time() + 1
+            got = 0
+            pressed = []
+            while time.time() < second_end:
+                watched = list(fds) + list(keys) + ([kmsg] if kmsg is not None else [])
+                ready, _, _ = select.select(watched, [], [], 0.1)
+                for fd in ready:
+                    if fd in fds:
+                        try:
+                            got += len(os.read(fd, 4096))
+                        except OSError:
+                            pass
+                    elif fd in keys:
+                        try:
+                            data = os.read(fd, EVENT.size * 64)
+                        except OSError:
+                            continue
+                        scan = None
+                        for off in range(0, len(data) - EVENT.size + 1, EVENT.size):
+                            _s, _u, etype, code, value = EVENT.unpack_from(data, off)
+                            if etype == 4 and code == 4:
+                                scan = value
+                            elif etype == 1 and value == 1:
+                                name = KEY_NAMES.get(code, f"key {code}")
+                                pressed.append(
+                                    f"{name}"
+                                    + (f" [scan {scan:#x}]" if scan is not None else "")
+                                    + f" ({keys[fd]})"
+                                )
+                                scan = None
+                        if scan is not None:
+                            pressed.append(f"scan code {scan:#x} with no key ({keys[fd]})")
+                    elif fd == kmsg:
+                        try:
+                            line = os.read(fd, 8192).decode(errors="replace")
+                        except OSError:
+                            continue
+                        msg = line.split(";", 1)[-1].strip()
+                        if re.search(
+                            r"unknown key|atkbd|keycode|hotkey|wmi|touchpad|i2c.hid|0911", msg, re.I
+                        ):
+                            pressed.append(f"kernel: {msg}")
+            total += got
+            t = int(time.time() - start)
+            line = f"  {t:4d} s   touchpad sent {got:6d} bytes   interrupts {irq_count(client)}"
+            if pressed:
+                line += "   keys: " + "; ".join(pressed)
+            if got and alive_at is None:
+                alive_at = t
+                line += "   <<< THE TOUCHPAD CAME ALIVE - what did you just do?"
+            say(line)
+    except KeyboardInterrupt:
+        say("  stopped (Ctrl+C)")
+    for fd in list(fds) + list(keys) + ([kmsg] if kmsg is not None else []):
+        os.close(fd)
+    if alive_at is not None:
+        say(f"RESULT: the touchpad sent {total} bytes - it first came alive after {alive_at} s.")
+    else:
+        say("RESULT: the touchpad sent nothing the whole time.")
+    return alive_at is not None
+
+
+def step_system():
+    LOG.section("1. This PC")
+    for f in (
+        "sys_vendor",
+        "product_name",
+        "product_version",
+        "board_name",
+        "bios_vendor",
+        "bios_version",
+        "bios_date",
+    ):
+        say(f"  {f:16} {read(os.path.join(SYS, 'class/dmi/id', f), '?')}")
+    say(f"  kernel           {os.uname().release}")
+    release = dict(l.split("=", 1) for l in read("/etc/os-release").splitlines() if "=" in l)
+    say(f"  system           {release.get('PRETTY_NAME', '?').strip(chr(34))}")
+    say(f"  boot line        {read(os.path.join(PROC, 'cmdline'))}")
+    say(f"  up since         {read(os.path.join(PROC, 'uptime')).split(' ')[0]} s")
+    say(
+        f"  chassis type     {read(os.path.join(SYS, 'class/dmi/id/chassis_type'), '?')} (31/32 = convertible/detachable)"
+    )
+
+
+def step_kernel_log():
+    LOG.section("Kernel messages about touchpads, I2C and HID (this boot)")
+    pattern = r"i2c.hid|i2c_designware|hid-multitouch|hid-generic|0911|AMR1|SYNA|ELAN|touchpad|intel-vbtn|intel-hid|tablet|gpio.*irq|pinctrl"
+    cmd = (
+        ["journalctl", "-k", "-b", "--no-pager", "-o", "short-monotonic"]
+        if shutil.which("journalctl")
+        else ["dmesg"]
+    )
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=30).stdout
+    except Exception as e:  # noqa: BLE001
+        out = ""
+        say(f"  could not read the kernel log: {e}")
+    hits = [l for l in out.splitlines() if re.search(pattern, l, re.I)]
+    say("\n".join("  " + h for h in hits[-80:]) or "  (nothing)")
+
+
+def step_find(want):
+    LOG.section("2. The touchpad on its bus")
+    say("All HID devices:")
+    for d in hid_devices():
+        kinds = (
+            ", ".join(
+                f"{i['name']} [{i['event'] or 'no event'}] props={sorted(i['props'])} inhibited={i['inhibited']}"
+                for i in d["inputs"]
+            )
+            or "no input devices"
+        )
+        say(f"  {d['id']:24} bus {d['bus']:#06x}  driver {d['driver'] or 'NONE'}  {d['name']!r}")
+        say(f"  {'':24} {kinds}; hidraw {d['hidraw']}")
+    pads = find_touchpads(want)
+    if not pads:
+        say("NO TOUCHPAD FOUND among the HID devices.")
+        say("The I2C devices the firmware (ACPI) lists:")
+        for c in sorted(glob.glob(os.path.join(SYS, "bus/i2c/devices/i2c-*:*"))):
+            drv = os.path.realpath(os.path.join(c, "driver"))
+            say(
+                f"  {os.path.basename(c):24} driver {os.path.basename(drv) if os.path.exists(os.path.join(c, 'driver')) else 'NONE'}"
+                f"  {read(os.path.join(c, 'firmware_node/path'))}"
+            )
+        return None
+    pad = pads[0]
+    client, bus, ctrl, path = i2c_device_of(pad)
+    say("")
+    say(f"Touchpad: {pad['name']!r} ({pad['vid']}:{pad['pid']}), HID {pad['id']}, driver {pad['driver']}")
+    say(f"  path        {path}")
+    if client:
+        c = os.path.join(SYS, "bus/i2c/devices", client)
+        say(f"  I2C client  {client} on {bus}, controller {ctrl}")
+        say(
+            f"  ACPI        {read(os.path.join(c, 'firmware_node/path'), '?')}  status {read(os.path.join(c, 'firmware_node/status'), '?')}"
+        )
+        say(f"  i2c driver  {os.path.basename(os.path.realpath(os.path.join(c, 'driver')))}")
+        for p in (c, os.path.join(SYS, "bus/platform/devices", ctrl or "-")):
+            say(
+                f"  power       {os.path.basename(p)}: control={read(os.path.join(p, 'power/control'), '?')} "
+                f"runtime_status={read(os.path.join(p, 'power/runtime_status'), '?')}"
+            )
+        say(f"  interrupt   {irq_line(client) or 'NOT FOUND in /proc/interrupts'}")
+    for i in pad["inputs"]:
+        if i["inhibited"] == "1":
+            say(f"  !! {i['event']} is INHIBITED: the kernel was told to switch it off")
+    if not pad["driver"]:
+        say("  !! No driver has taken the touchpad.")
+    elif pad["driver"] not in ("hid-multitouch", "hid-generic"):
+        say(f"  !! Unusual driver: {pad['driver']}")
+    return pad
+
+
+def step_holders(pad):
+    LOG.section("3. Who has the touchpad open - and did anything grab it")
+    grabbed = False
+    for i in pad["inputs"]:
+        if not i["event"]:
+            continue
+        run(f"fuser -v {i['event']} 2>&1 || true", show=True)
+        try:
+            fd = os.open(i["event"], os.O_RDONLY | os.O_NONBLOCK)
+            try:
+                fcntl.ioctl(fd, EVIOCGRAB, 1)
+                fcntl.ioctl(fd, EVIOCGRAB, 0)
+                say(f"  {i['event']}: not grabbed - every program sees its events")
+            except OSError as e:
+                say(
+                    f"  !! {i['event']}: GRABBED by another program ({e.strerror}) - only that program gets its events"
+                    if e.errno == errno.EBUSY
+                    else f"  {i['event']}: grab test failed: {e.strerror}"
+                )
+                grabbed = grabbed or e.errno == errno.EBUSY
+            os.close(fd)
+        except OSError as e:
+            say(f"  cannot open {i['event']}: {e.strerror}")
+    return grabbed
+
+
+def step_switches():
+    LOG.section("4. Tablet-mode and lid switches")
+    found = False
+    for inp in sorted(glob.glob(os.path.join(SYS, "class/input/input*"))):
+        sw = bits(read(os.path.join(inp, "capabilities/sw"), "0"))
+        if not sw & {SW_LID, SW_TABLET_MODE}:
+            continue
+        ev = glob.glob(os.path.join(inp, "event*"))
+        name = read(os.path.join(inp, "name"))
+        state = "?"
+        if ev:
+            try:
+                fd = os.open("/dev/input/" + os.path.basename(ev[0]), os.O_RDONLY | os.O_NONBLOCK)
+                buf = array.array("B", [0] * 8)
+                fcntl.ioctl(fd, EVIOCGSW(len(buf)), buf, True)
+                os.close(fd)
+                on = {n for n in range(len(buf) * 8) if buf[n // 8] >> (n % 8) & 1}
+                parts = []
+                if SW_TABLET_MODE in sw:
+                    parts.append("TABLET MODE: " + ("ON" if SW_TABLET_MODE in on else "off"))
+                if SW_LID in sw:
+                    parts.append("lid: " + ("CLOSED" if SW_LID in on else "open"))
+                state = ", ".join(parts)
+            except OSError as e:
+                state = f"could not read ({e.strerror})"
+        found = True
+        say(f"  {name!r}: {state}")
+    if not found:
+        say("  No tablet-mode or lid switch on this PC.")
+    for f in ("/run/niix/tablet-mode",):
+        if os.path.exists(f):
+            say(f"  {f}: {read(f)}")
+
+
+def step_chip(pad):
+    LOG.section("5. The switches inside the touchpad chip")
+    if not pad["hidraw"]:
+        say("  The touchpad has no hidraw node - cannot ask the chip.")
+        return None, {}
+    try:
+        chip = Chip(pad["hidraw"][0])
+    except OSError as e:
+        say(f"  Cannot talk to {pad['hidraw'][0]}: {e.strerror}")
+        return None, {}
+    say(f"  {pad['hidraw'][0]}: report description {chip.desc_len} bytes")
+    states = chip.report()
+    chip.dump()
+    return chip, states
+
+
+ACPI_IDS = {
+    "INT33D6": "intel-vbtn: tablet-mode switch and buttons",
+    "INT33D5": "intel-hid",
+    "INTC1051": "intel-hid",
+    "INTC1054": "intel-hid",
+    "INTC1070": "intel-hid",
+    "INTC1076": "intel-hid",
+    "INTC1077": "intel-hid",
+    "INTC1078": "intel-hid",
+    "INTC107B": "intel-hid",
+    "PNP0C60": "convertible (laptop/tablet) indicator",
+    "PNP0C70": "dock indicator",
+    "PNP0C0D": "lid switch",
+    "PNP0C09": "laptop controller (EC)",
+    "MDA6655": "accelerometer",
+    "MXC6655": "accelerometer",
+    "MXC4005": "accelerometer",
+    "BOSC0200": "accelerometer",
+    "KIOX010A": "accelerometer",
+    "KIOX020A": "accelerometer",
+    "NSA2513": "accelerometer",
+    "SMO8500": "accelerometer",
+    "HJWL0001": "hinge sensor",
+}
+
+
+def step_tablet():
+    LOG.section("4b. Tablet mode, hinge and motion sensors")
+    say("Firmware (ACPI) devices that have to do with tablet mode:")
+    found = False
+    for d in sorted(glob.glob(os.path.join(SYS, "bus/acpi/devices/*"))):
+        hid = read(os.path.join(d, "hid"))
+        if hid not in ACPI_IDS:
+            continue
+        found = True
+        drv = os.path.join(d, "physical_node/driver")
+        say(
+            f"  {os.path.basename(d):16} {hid:9} {ACPI_IDS[hid]:42} status {read(os.path.join(d, 'status'), '?'):3} "
+            f"driver {os.path.basename(os.path.realpath(drv)) if os.path.exists(drv) else '-'}  {read(os.path.join(d, 'path'))}"
+        )
+    if not found:
+        say("  none")
+    say("Motion sensors (IIO):")
+    devs = sorted(glob.glob(os.path.join(SYS, "bus/iio/devices/iio:device*")))
+    for d in devs:
+        vals = []
+        for axis in "xyz":
+            v = read(os.path.join(d, f"in_accel_{axis}_raw"))
+            if v:
+                vals.append(f"{axis}={v}")
+        say(
+            f"  {os.path.basename(d)}: {read(os.path.join(d, 'name'))}  {' '.join(vals)}  "
+            f"scale={read(os.path.join(d, 'in_accel_scale'), '-')}  mount_matrix={read(os.path.join(d, 'mount_matrix'), read(os.path.join(d, 'in_accel_mount_matrix'), '-'))!r}"
+        )
+    if not devs:
+        say("  none")
+    run("systemctl is-active iio-sensor-proxy 2>&1", show=True)
+    run(
+        "gdbus call --system --dest net.hadess.SensorProxy --object-path /net/hadess/SensorProxy "
+        "--method org.freedesktop.DBus.Properties.GetAll net.hadess.SensorProxy 2>&1",
+        show=True,
+    )
+    say("niixaOS's tablet-mode state:")
+    for f in sorted(glob.glob("/run/niix/*")):
+        if os.path.isfile(f) and os.path.getsize(f) < 2000:
+            say(f"  {f}: {read(f)!r}")
+
+
+def step_pins(pad):
+    LOG.section("4c. The touchpad's pins and power")
+    client = i2c_device_of(pad)[0]
+    acpi = client[4:] if client else "-"
+    c = os.path.join(SYS, "bus/i2c/devices", client or "-")
+    fw = os.path.join(c, "firmware_node")
+    say(
+        f"  ACPI power state {read(os.path.join(fw, 'power_state'), '?')}, "
+        f"real state {read(os.path.join(fw, 'real_power_state'), '?')}"
+    )
+    for res in sorted(glob.glob(os.path.join(fw, "power_resources_D*/*"))):
+        say(
+            f"  power resource {os.path.basename(os.path.dirname(res))}/{os.path.basename(res)}: "
+            f"in use {read(os.path.join(res, 'resource_in_use'), '?')}"
+        )
+    if not os.path.exists("/sys/kernel/debug/gpio"):
+        run("mount -t debugfs none /sys/kernel/debug 2>&1", show=False)
+    gpio = read("/sys/kernel/debug/gpio")
+    hits = [l.strip() for l in gpio.splitlines() if acpi in l or "TPD" in l]
+    say("  GPIO lines of the touchpad (state of its interrupt and any enable/reset pin):")
+    say("\n".join("    " + h for h in hits) or "    (none found in /sys/kernel/debug/gpio)")
+
+
+def ec_snapshot():
+    path = "/sys/kernel/debug/ec/ec0/io"
+    if not os.path.exists(path):
+        try:
+            subprocess.run(["modprobe", "ec_sys", "write_support=0"], capture_output=True, timeout=15)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(256)
+    except OSError:
+        return None
+
+
+def ec_dump(label, data):
+    say(f"  laptop controller memory ({label}):", show=False)
+    for i in range(0, len(data), 16):
+        say(f"    {i:02x}: " + data[i : i + 16].hex(" "), show=False)
+
+
+def switches_now():
+    out = {}
+    for inp in sorted(glob.glob(os.path.join(SYS, "class/input/input*"))):
+        sw = bits(read(os.path.join(inp, "capabilities/sw"), "0"))
+        ev = glob.glob(os.path.join(inp, "event*"))
+        if not sw or not ev:
+            continue
+        try:
+            fd = os.open("/dev/input/" + os.path.basename(ev[0]), os.O_RDONLY | os.O_NONBLOCK)
+            buf = array.array("B", [0] * 8)
+            fcntl.ioctl(fd, EVIOCGSW(len(buf)), buf, True)
+            os.close(fd)
+            out[read(os.path.join(inp, "name"))] = sorted(n for n in range(64) if buf[n // 8] >> (n % 8) & 1)
+        except OSError:
+            pass
+    return out
+
+
+def accel_now():
+    out = {}
+    for d in sorted(glob.glob(os.path.join(SYS, "bus/iio/devices/iio:device*"))):
+        vals = [read(os.path.join(d, f"in_accel_{a}_raw")) for a in "xyz"]
+        if any(vals):
+            out[read(os.path.join(d, "name"))] = vals
+    return out
+
+
+def step_fold(want):
+    LOG.section("6b. Fold test")
+    ec0 = ec_snapshot()
+    if ec0 is None:
+        say("  (the laptop controller's memory can't be read on this kernel - switches and sensor only)")
+    time.sleep(2)
+    ec1 = ec_snapshot()
+    base = {"switches": switches_now(), "accel": accel_now()}
+    say(f"  laptop position: switches {base['switches']}, motion sensor {base['accel']}")
+    print("\a", end="")
+    countdown(">>> FOLD THE SCREEN ALL THE WAY OVER (tablet) NOW and keep it there <<<", FOLD_SECONDS)
+    ecf = ec_snapshot()
+    fold = {"switches": switches_now(), "accel": accel_now()}
+    say(f"  folded:          switches {fold['switches']}, motion sensor {fold['accel']}")
+    print("\a", end="")
+    countdown(">>> UNFOLD IT BACK TO LAPTOP NOW <<<", FOLD_SECONDS)
+    ecu = ec_snapshot()
+    back = {"switches": switches_now(), "accel": accel_now()}
+    say(f"  laptop again:    switches {back['switches']}, motion sensor {back['accel']}")
+    if fold["switches"] != base["switches"]:
+        say("  A switch changed when folded - the PC reports tablet mode by a switch.")
+    else:
+        say("  No switch changed when folded: this PC reports no tablet mode to the system.")
+    if ec0 and ec1 and ecf and ecu:
+        for label, data in (("laptop", ec0), ("laptop, 2 s later", ec1), ("folded", ecf), ("unfolded", ecu)):
+            ec_dump(label, data)
+        noisy = {i for i in range(256) if ec0[i] != ec1[i]}
+        moved = [i for i in range(256) if i not in noisy and ecf[i] != ec1[i]]
+        flags = [
+            i
+            for i in moved
+            if ecu[i] == ec1[i] and abs(ecf[i] - ec1[i]) > 2 and bin(ecf[i] ^ ec1[i]).count("1") <= 2
+        ]
+        drift = [i for i in moved if i not in flags]
+        if flags:
+            say("  Controller bytes that flipped a bit when folded and flipped back when unfolded")
+            say("  (candidates for a fold flag - temperatures and battery readings can look alike):")
+            for i in flags:
+                say(
+                    f"    0x{i:02x}: laptop {ec1[i]:#04x} ({ec1[i]:08b})  folded {ecf[i]:#04x} ({ecf[i]:08b})"
+                )
+        else:
+            say(
+                "  No controller byte flipped like a fold flag - it does not show the fold where the system can read it."
+            )
+        if drift:
+            say(
+                "  Bytes that drifted meanwhile (readings, not flags): "
+                + ", ".join(f"0x{i:02x}" for i in drift)
+            )
+    return live_test("right after folding back", want)
+
+
+POLL_SENSED = None
+RAW_SENSED = None
+
+
+def step_poll(want):
+    global POLL_SENSED
+    LOG.section("6c. Asking the chip for its touch data directly (no interrupt needed)")
+    pads = find_touchpads(want)
+    if not pads or not pads[0]["hidraw"]:
+        say("  no hidraw node - skipped")
+        return
+    chip = Chip(pads[0]["hidraw"][0])
+    say(f"  input reports of this touchpad (ID: bytes): {chip.inputs}")
+    baseline, errors = {}, {}
+    for rid in chip.inputs:
+        try:
+            baseline[rid] = {chip.get_input(rid) for _ in range(5)}
+            say(f"  report {rid} with no finger: " + " | ".join(b.hex(" ") for b in sorted(baseline[rid])))
+        except OSError as e:
+            errors[rid] = e.strerror
+            say(f"  report {rid}: the chip doesn't answer when asked ({e.strerror})")
+    if not baseline:
+        say("  The chip answers none of its input reports when asked - this test can't tell more.")
+        chip.close()
+        return
+    print("\a", end="")
+    say(f">>> MOVE A FINGER ON THE TOUCHPAD NOW and press it down - {TEST_SECONDS} seconds <<<")
+    changed, asked = {}, 0
+    end = time.time() + TEST_SECONDS
+    while time.time() < end:
+        for rid in baseline:
+            try:
+                data = chip.get_input(rid)
+            except OSError:
+                continue
+            asked += 1
+            if data not in baseline[rid]:
+                changed.setdefault(rid, [])
+                if len(changed[rid]) < 6 and data not in changed[rid]:
+                    changed[rid].append(data)
+        time.sleep(0.03)
+    chip.close()
+    say(f"  asked {asked} times")
+    if changed:
+        POLL_SENSED = True
+        for rid, samples in changed.items():
+            say(f"  report {rid} CHANGED with the finger:")
+            for d in samples:
+                say("    " + d.hex(" "))
+        say("  -> The chip SENSES touches - it just never signals them (no interrupt).")
+    else:
+        POLL_SENSED = False
+        say("  -> Nothing changed while touching: the chip senses no finger at all.")
+
+
+I2C_RDWR, I2C_M_RD = 0x0707, 0x0001
+
+
+class I2cMsg(ctypes.Structure):
+    _fields_ = [
+        ("addr", ctypes.c_uint16),
+        ("flags", ctypes.c_uint16),
+        ("len", ctypes.c_uint16),
+        ("buf", ctypes.POINTER(ctypes.c_uint8)),
+    ]
+
+
+class I2cRdwr(ctypes.Structure):
+    _fields_ = [("msgs", ctypes.POINTER(I2cMsg)), ("nmsgs", ctypes.c_uint32)]
+
+
+class RawI2c:
+    def __init__(self, bus):
+        self.fd = os.open(f"/dev/{bus}", os.O_RDWR)
+        self.libc = ctypes.CDLL(None, use_errno=True)
+
+    def xfer(self, addr, write=b"", read=0):
+        msgs, bufs = [], []
+        if write:
+            b = (ctypes.c_uint8 * len(write))(*write)
+            bufs.append(b)
+            msgs.append(I2cMsg(addr, 0, len(write), b))
+        if read:
+            b = (ctypes.c_uint8 * read)()
+            bufs.append(b)
+            msgs.append(I2cMsg(addr, I2C_M_RD, read, b))
+        arr = (I2cMsg * len(msgs))(*msgs)
+        data = I2cRdwr(arr, len(msgs))
+        if self.libc.ioctl(self.fd, I2C_RDWR, ctypes.byref(data)) < 0:
+            err = ctypes.get_errno()
+            raise OSError(err, os.strerror(err))
+        return bytes(bufs[-1]) if read else b""
+
+    def close(self):
+        os.close(self.fd)
+
+
+def find_hid_on_bus(raw, vid):
+    common = [0x2C, 0x15, 0x10, 0x20, 0x24, 0x2A, 0x38, 0x40, 0x5D, 0x14, 0x4B]
+    for addr in common + [a for a in range(0x08, 0x78) if a not in common]:
+        try:
+            raw.xfer(addr, read=1)
+        except OSError:
+            continue
+        for reg in (0x0001, 0x0020, 0x0000, 0x0002, 0x0030, 0x0100):
+            try:
+                d = raw.xfer(addr, write=reg.to_bytes(2, "little"), read=30)
+            except OSError:
+                continue
+            length, bcd = int.from_bytes(d[0:2], "little"), int.from_bytes(d[2:4], "little")
+            vendor = int.from_bytes(d[20:22], "little")
+            if length == 30 and bcd == 0x0100 and (vendor == vid or vid is None):
+                return addr, reg, d
+    return None
+
+
+def step_raw(want):
+    global RAW_SENSED
+    LOG.section("6d. The touchpad straight over I2C (no driver at all)")
+    pads = find_touchpads(want)
+    if not pads:
+        return
+    pad = pads[0]
+    client, bus, _ctrl, _path = i2c_device_of(pad)
+    if not client or not bus:
+        say("  not an I2C touchpad - skipped")
+        return
+    run("modprobe i2c-dev", show=False)
+    cdir = os.path.join(SYS, "bus/i2c/devices", client)
+    drv = (
+        os.path.realpath(os.path.join(cdir, "driver"))
+        if os.path.exists(os.path.join(cdir, "driver"))
+        else None
+    )
+    if drv:
+        write_sys(os.path.join(drv, "unbind"), client)
+        time.sleep(1)
+    raw = None
+    try:
+        raw = RawI2c(bus)
+        found = find_hid_on_bus(raw, int(pad["vid"], 16))
+        if not found:
+            say(f"  no HID-over-I2C device answered on {bus}")
+            return
+        addr, reg, d = found
+        f = lambda a, b: int.from_bytes(d[a:b], "little")  # noqa: E731
+        hid = {
+            "report description length": f(4, 6),
+            "input register": f(8, 10),
+            "max input length": f(10, 12),
+            "output register": f(12, 14),
+            "command register": f(16, 18),
+            "data register": f(18, 20),
+            "vendor": f"{f(20, 22):04x}",
+            "product": f"{f(22, 24):04x}",
+            "version": f"{f(24, 26):04x}",
+        }
+        say(f"  touchpad at address {addr:#04x}, descriptor register {reg:#06x}")
+        say(f"  descriptor: {d.hex(' ')}")
+        for k, v in hid.items():
+            say(f"    {k:28} {v}")
+        cmd = hid["command register"].to_bytes(2, "little")
+        maxlen = max(hid["max input length"], 4)
+
+        def command(low, opcode, label):
+            try:
+                raw.xfer(addr, write=cmd + bytes([low, opcode]))
+                say(f"  sent {label}")
+            except OSError as e:
+                say(f"  {label} failed: {e.strerror}")
+
+        def poll(label, seconds):
+            seen, reads, errs = [], 0, 0
+            end = time.time() + seconds
+            while time.time() < end:
+                try:
+                    data = raw.xfer(addr, read=maxlen)
+                except OSError:
+                    errs += 1
+                    time.sleep(0.02)
+                    continue
+                reads += 1
+                n = int.from_bytes(data[0:2], "little")
+                if 2 < n <= maxlen and len(seen) < 8:
+                    seen.append(data[:n])
+                time.sleep(0.01)
+            say(f"  [{label}] read the chip {reads} times ({errs} failed): {len(seen)} reports with data")
+            for r in seen:
+                say("    " + r.hex(" "))
+            return bool(seen)
+
+        command(0x00, 0x08, "POWER ON")
+        time.sleep(0.1)
+        command(0x00, 0x01, "RESET")
+        time.sleep(0.3)
+        try:
+            say(f"  reset answer: {raw.xfer(addr, read=2).hex(' ')} (00 00 = done)")
+        except OSError as e:
+            say(f"  reset answer could not be read: {e.strerror}")
+        poll("no finger", 1)
+        print("\a", end="")
+        say(f">>> MOVE A FINGER ON THE TOUCHPAD NOW and press it down - {TEST_SECONDS} seconds <<<")
+        sensed = poll("finger, basic mode after reset", TEST_SECONDS)
+        if not sensed:
+            say("  A full power command cycle: SLEEP, 2 s, ON, RESET")
+            command(0x01, 0x08, "POWER SLEEP")
+            time.sleep(2)
+            command(0x00, 0x08, "POWER ON")
+            time.sleep(0.1)
+            command(0x00, 0x01, "RESET")
+            time.sleep(0.3)
+            try:
+                raw.xfer(addr, read=2)
+            except OSError:
+                pass
+            print("\a", end="")
+            say(f">>> AGAIN: MOVE A FINGER ON THE TOUCHPAD NOW - {TEST_SECONDS} seconds <<<")
+            sensed = poll("finger, after a power cycle", TEST_SECONDS)
+        RAW_SENSED = sensed
+        say(
+            "  -> The chip SENSES touches over raw I2C."
+            if sensed
+            else "  -> Straight over I2C, with no driver, the chip reports no touch either."
+        )
+    finally:
+        if raw:
+            raw.close()
+        if drv:
+            write_sys(os.path.join(drv, "bind"), client)
+            time.sleep(2)
+
+
+def step_firmware_updates():
+    LOG.section("4d. Firmware updates (fwupd) - did anything update a device?")
+    if shutil.which("fwupdmgr"):
+        run(
+            "fwupdmgr get-history --no-unreported-check --no-metadata-check 2>&1 | head -40",
+            show=True,
+            timeout=30,
+        )
+    else:
+        say("  fwupd is not installed - nothing could have been updated by it.")
+
+
+def step_desktop():
+    LOG.section("8. The desktop")
+    user = os.environ.get("SUDO_USER")
+    uid = pwd.getpwnam(user).pw_uid if user else None
+    if uid is not None:
+        rt = f"/run/user/{uid}"
+        env = dict(os.environ, XDG_RUNTIME_DIR=rt, DBUS_SESSION_BUS_ADDRESS=f"unix:path={rt}/bus")
+        if os.path.exists(f"{rt}/bus"):
+            say("GNOME's touchpad settings (send-events 'disabled' turns the touchpad off):")
+            for key in ("send-events", "disable-while-typing", "tap-to-click", "speed"):
+                run(
+                    ["gsettings", "get", "org.gnome.desktop.peripherals.touchpad", key],
+                    show=True,
+                    env=env,
+                    user=user,
+                )
+            run(
+                ["gsettings", "get", "org.gnome.desktop.a11y.applications", "screen-keyboard-enabled"],
+                show=True,
+                env=env,
+                user=user,
+            )
+        else:
+            say("  No desktop session is running for this user.")
+        run(f"systemctl --user -M {user}@ is-active org.gnome.Shell@wayland.service 2>&1", show=True)
+    for q in ("/etc/libinput/local-overrides.quirks",):
+        if os.path.exists(q):
+            say(f"  {q}:")
+            say("\n".join("    " + l for l in read(q).splitlines()))
+
+
+def fix_chip(want):
+    pads = find_touchpads(want)
+    for i in pads[0]["inputs"] if pads else []:
+        if i["inhibited"] == "1":
+            write_sys(os.path.join(i["sys"], "inhibited"), "0")
+    if not pads or not pads[0]["hidraw"]:
+        say("  no hidraw node - skipped")
+        return
+    chip = Chip(pads[0]["hidraw"][0])
+    for usage, value in ((0x60, 1), (0x57, 0), (0x58, 0)):
+        if chip.has(usage):
+            try:
+                chip.set(usage, value)
+                say(f"  {CHIP[usage]} -> {value}")
+            except OSError as e:
+                say(f"  {CHIP[usage]} -> {value} failed: {e.strerror}")
+    time.sleep(0.5)
+    for usage, value in ((0x52, 3), (0x60, 0), (0x57, 1), (0x58, 1)):
+        if chip.has(usage):
+            try:
+                chip.set(usage, value)
+                say(f"  {CHIP[usage]} -> {value}")
+            except OSError as e:
+                say(f"  {CHIP[usage]} -> {value} failed: {e.strerror}")
+    time.sleep(0.5)
+    say("  the chip now says:")
+    chip.report()
+    chip.close()
+
+
+def fix_mouse_mode(want):
+    pads = find_touchpads(want)
+    if not pads or not pads[0]["hidraw"]:
+        say("  no hidraw node - skipped")
+        return
+    chip = Chip(pads[0]["hidraw"][0])
+    if chip.has(0x52):
+        try:
+            chip.set(0x52, 0)
+            say("  input mode -> 0 (basic mouse)")
+        except OSError as e:
+            say(f"  input mode -> 0 failed: {e.strerror}")
+    for usage in (0x57, 0x58):
+        if chip.has(usage):
+            try:
+                chip.set(usage, 1)
+            except OSError:
+                pass
+    chip.report()
+    chip.close()
+
+
+def fix_power(want):
+    pads = find_touchpads(want)
+    if not pads:
+        return
+    client, _bus, ctrl, _path = i2c_device_of(pads[0])
+    for p in (
+        os.path.join(SYS, "bus/i2c/devices", client or "-"),
+        os.path.join(SYS, "bus/platform/devices", ctrl or "-"),
+        pads[0]["sys"],
+    ):
+        if os.path.exists(os.path.join(p, "power/control")):
+            write_sys(os.path.join(p, "power/control"), "on")
+
+
+def rebind(dev_dir, name):
+    drv = os.path.realpath(os.path.join(dev_dir, "driver"))
+    if not os.path.exists(os.path.join(dev_dir, "driver")):
+        say(f"  {name} has no driver - skipped")
+        return
+    write_sys(os.path.join(drv, "unbind"), name)
+    time.sleep(1)
+    write_sys(os.path.join(drv, "bind"), name)
+    time.sleep(2)
+
+
+def fix_hid_rebind(want):
+    pads = find_touchpads(want)
+    if pads:
+        rebind(pads[0]["sys"], pads[0]["id"])
+
+
+def fix_i2c_rebind(want):
+    pads = find_touchpads(want)
+    if pads:
+        client = i2c_device_of(pads[0])[0]
+        if client:
+            rebind(os.path.join(SYS, "bus/i2c/devices", client), client)
+
+
+def fix_modules(_want):
+    run("modprobe -r hid_multitouch i2c_hid_acpi i2c_hid", show=True)
+    time.sleep(1)
+    run("modprobe i2c_hid_acpi; modprobe hid_multitouch", show=True)
+    time.sleep(3)
+
+
+def fix_plain_hid(want):
+    run("modprobe -r hid_multitouch", show=True)
+    pads = find_touchpads(want)
+    if pads:
+        client = i2c_device_of(pads[0])[0]
+        if client:
+            rebind(os.path.join(SYS, "bus/i2c/devices", client), client)
+    alive = live_test("plain HID driver, chip as it starts", want)
+    run("modprobe hid_multitouch", show=True)
+    pads = find_touchpads(want)
+    if pads and pads[0]["driver"] != "hid-multitouch":
+        rebind(pads[0]["sys"], pads[0]["id"])
+    time.sleep(2)
+    if alive:
+        global PLAIN_WORKED
+        PLAIN_WORKED = True
+        say("  >>> With the plain driver the touchpad WORKS - Linux's touchpad setup is what stops it.")
+
+
+def fix_sensors(_want):
+    for d in sorted(glob.glob(os.path.join(SYS, "bus/i2c/devices/i2c-*"))):
+        name = os.path.basename(d)
+        if any(k in name for k in ("MDA6655", "MXC", "BOSC", "KIOX", "NSA2513", "SMO8500")):
+            rebind(d, name)
+    run("systemctl restart iio-sensor-proxy", show=True)
+    time.sleep(2)
+
+
+def ask(question, seconds=20):
+    say(f"{question} [y/N] (no answer in {seconds} s = no)")
+    print("\a", end="", flush=True)
+    try:
+        ready, _, _ = select.select([sys.stdin], [], [], seconds)
+        answer = sys.stdin.readline().strip().lower() if ready else ""
+    except (OSError, ValueError):
+        answer = ""
+    say(f"  answer: {answer or '(none)'}")
+    return answer in ("y", "yes", "j", "ja")
+
+
+def fix_sleep(want):
+    if not shutil.which("rtcwake"):
+        say("  rtcwake not installed - skipped")
+        return
+    if not ask(
+        "Put the PC to sleep for 6 seconds? (On some CHUWI models the screen shows lines after\n"
+        "waking - pressing a key or the power button briefly fixes that.)"
+    ):
+        say("  skipped")
+        return
+    run("rtcwake -m freeze -s 6 2>&1", show=True, timeout=60)
+    time.sleep(4)
+
+
+def fix_controller(want):
+    pads = find_touchpads(want)
+    if pads:
+        ctrl = i2c_device_of(pads[0])[2]
+        if ctrl:
+            rebind(os.path.join(SYS, "bus/platform/devices", ctrl), ctrl)
+            time.sleep(2)
+
+
+FIXES = [
+    ("chip switches off and on again", fix_chip),
+    ("basic mouse mode instead of full touchpad mode", fix_mouse_mode),
+    ("power management: keep the touchpad awake", fix_power),
+    ("touchpad driver let go and taken again", fix_hid_rebind),
+    ("I2C touchpad reset (driver let go and taken again)", fix_i2c_rebind),
+    ("touchpad drivers reloaded", fix_modules),
+    ("I2C controller restarted", fix_controller),
+    ("touchpad reset with the plain HID driver (no touchpad setup at all)", fix_plain_hid),
+    ("motion sensor and rotation services restarted", fix_sensors),
+    ("6-second sleep and wake (asks first)", fix_sleep),
+]
+
+
+def guard(fn, *args):
+    try:
+        return fn(*args)
+    except KeyboardInterrupt:
+        raise
+    except Exception as e:  # noqa: BLE001
+        import traceback
+
+        say(f"  !! {fn.__name__} failed: {e}")
+        say(traceback.format_exc(), show=False)
+        return None
+
+
+def verdict(found, grabbed, baseline, fixed_by, chip_states, irq_moved, tried_fixes):
+    LOG.section("VERDICT")
+    if not found:
+        say("The touchpad is not visible to Linux at all. Check the BIOS (touchpad enabled) and")
+        say("send this log - the firmware's I2C device list above shows whether it is there.")
+    elif grabbed:
+        say("Another program GRABBED the touchpad (section 3): only it gets the touches.")
+        say("Close or stop that program; the fuser lines show which one.")
+    elif baseline:
+        say("The touchpad WORKS at the hardware and kernel level - it reports touches.")
+        say("If the pointer still does not move, the desktop is not using it: see section 8")
+        say("(a touchpad turned off there shows 'enabled: false').")
+    elif POLL_SENSED or RAW_SENSED:
+        say("The chip SENSES touches when asked directly, but never signals them on its own")
+        say("(no interrupt). Software can work around that by asking it many times a second.")
+        say("Send this log.")
+    elif PLAIN_WORKED:
+        say("The touchpad WORKS with the plain HID driver but not once Linux's touchpad driver sets")
+        say("it up: a driver/chip problem that software can fix. Send this log.")
+    elif fixed_by:
+        say(f"The touchpad was silent and came back after: {fixed_by}.")
+        say("Send this log - it shows what was wrong and what fixed it.")
+    elif not tried_fixes:
+        say("The touchpad is detected but SILENT. Run it again without --no-fix to try the fixes.")
+    else:
+        say("The touchpad is detected but stays SILENT after every software fix.")
+        if chip_states.get(0x57) == 0:
+            say("Its chip said touches are switched OFF and did not accept being switched on.")
+        if not irq_moved and IRQ_START is not None and IRQ_END is not None and IRQ_END > IRQ_START:
+            say(f"Its interrupt line WORKS: the chip answered every reset ({IRQ_START} -> {IRQ_END}),")
+            say("so it is powered, connected and running - but it reports no touches.")
+        elif not irq_moved:
+            say("Its interrupt line never fired: the chip itself sends nothing.")
+        if POLL_SENSED is False or RAW_SENSED is False:
+            say("Asked directly for its touch data - through the driver and straight over I2C with no")
+            say("driver at all, after power and reset commands - the chip reports no finger.")
+        if chip_states.get(0x57) == 1 and chip_states.get(0x52) == 3:
+            say("Its chip is set up right (full touchpad mode, touches and clicks ON) and answers")
+            say("every command - it just senses no finger. That is below any software: the")
+            say("touchpad's own 'surface off' input (wired to the lid/fold sensor on convertibles)")
+            say("or its sensor.")
+        say("Next: 1) sudo niix-touchpad-doctor --watch - fold the screen over and back, try the")
+        say("Fn keys, close and open the lid, and see if it comes alive.  2) a full power cut:")
+        say("unplug the charger, let the battery run completely empty, leave it a while, then")
+        say("charge and start.  3) still silent: the manufacturer (warranty), with this log.")
+    say("")
+    say(f"Full log: {LOG.path}")
+
+
+def main():
+    global LOG
+    if os.geteuid() != 0:
+        os.execvp("sudo", ["sudo", sys.executable, os.path.abspath(sys.argv[0])] + sys.argv[1:])
+    want = None
+    if "--device" in sys.argv:
+        vid, pid = sys.argv[sys.argv.index("--device") + 1].lower().split(":")
+        want = (vid.zfill(4), pid.zfill(4))
+    user = os.environ.get("SUDO_USER")
+    home = pwd.getpwnam(user).pw_dir if user else "/root"
+    path = os.path.join(home, f"touchpad-doctor-{datetime.datetime.now():%Y%m%d-%H%M%S}.log")
+    LOG = Log(path)
+    if user:
+        try:
+            pw = pwd.getpwnam(user)
+            os.chown(path, pw.pw_uid, pw.pw_gid)
+        except OSError:
+            pass
+    say("niix-touchpad-doctor - log written live to:")
+    say(f"  {path}")
+    if "--watch" in sys.argv:
+        i = sys.argv.index("--watch")
+        secs = int(sys.argv[i + 1]) if len(sys.argv) > i + 1 and sys.argv[i + 1].isdigit() else 120
+        guard(step_system)
+        guard(step_find, want)
+        guard(watch, want, secs)
+        say(f"\nFull log: {LOG.path}")
+        return
+    say("Keep your hands OFF the touchpad until it asks you to move a finger.")
+
+    found = grabbed = baseline = False
+    fixed_by, chip_states, pad = None, {}, None
+    try:
+        guard(step_system)
+        guard(step_kernel_log)
+        pad = guard(step_find, want)
+        found = pad is not None
+        if pad:
+            grabbed = bool(guard(step_holders, pad))
+            guard(step_switches)
+            guard(step_tablet)
+            guard(step_pins, pad)
+            guard(step_firmware_updates)
+            chip, chip_states = guard(step_chip, pad) or (None, {})
+            if chip:
+                chip.close()
+            global IRQ_START, IRQ_END
+            IRQ_START = irq_count(i2c_device_of(pad)[0])
+            LOG.section("6. Live test")
+            baseline = bool(guard(live_test, "as it is now", want))
+            if not baseline:
+                guard(step_poll, want)
+                if "--no-raw" not in sys.argv:
+                    guard(step_raw, want)
+            if not baseline and "--no-fold" not in sys.argv:
+                if guard(step_fold, want):
+                    fixed_by = "folding the screen over and back"
+            if not baseline and not fixed_by and "--no-fix" not in sys.argv:
+                LOG.section("7. Fixes, from gentle to thorough")
+                for n, (name, fix) in enumerate(FIXES, 1):
+                    say(f"\n--- Fix {n}/{len(FIXES)}: {name}")
+                    countdown("Hands OFF the touchpad", HANDS_OFF_SECONDS)
+                    guard(fix, want)
+                    if guard(live_test, f"after fix {n}", want):
+                        fixed_by = name
+                        break
+            elif not baseline:
+                say("--no-fix: no fixes tried.")
+        pads = find_touchpads(want)
+        if pads:
+            IRQ_END = irq_count(i2c_device_of(pads[0])[0])
+        guard(step_desktop)
+    except KeyboardInterrupt:
+        say("\nStopped (Ctrl+C).")
+    verdict(
+        found,
+        grabbed,
+        baseline,
+        fixed_by,
+        chip_states,
+        IRQ_MOVED,
+        "--no-fix" not in sys.argv and found and not baseline,
+    )
+
+
+if __name__ == "__main__":
+    main()

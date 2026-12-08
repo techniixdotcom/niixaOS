@@ -1,0 +1,123 @@
+#!/bin/bash
+# shellcheck disable=SC2088
+
+set -uo pipefail
+
+ROOT=${2:-}
+EXCLUDE=(.local/share/Steam Games .cache)
+
+say() { echo "  •  $*"; }
+
+in_root() { if [ -n "$ROOT" ]; then arch-chroot "$ROOT" "$@"; else "$@"; fi; }
+
+mkdir_owned() {
+    local user=$1 home=$2 path=$3 part cur=$2
+    IFS=/ read -ra parts <<<"$path"
+    for part in "${parts[@]}"; do
+        [ -n "$part" ] || continue
+        cur=$cur/$part
+        if [ ! -d "$cur" ]; then
+            mkdir "$cur" || return 1
+            in_root chown "$user:" "${cur#"$ROOT"}" 2>/dev/null
+        fi
+    done
+}
+
+cow_split() {
+    {
+        find "$1" -type f -printf 'S\t%s\t%p\n' 2>/dev/null
+        find "$1" -type f -print0 2>/dev/null | xargs -0 -r lsattr 2>/dev/null | awk '{ f = $1; p = substr($0, length($1) + 2); print "A\t" f "\t" p }'
+    } | awk -F'\t' '$1 == "S" { size[$3] = $2; next }
+                    $1 == "A" { if ($2 ~ /C/) n += size[$3]; else c += size[$3] }
+                    END { printf "%d %d\n", n, c }'
+}
+
+make_subvolume() {
+    local user=$1 home=$2 rel=$3 dir new old files_a files_b size_a size_b
+    dir=$home/$rel
+    if [ -d "$dir" ] && btrfs subvolume show "$dir" >/dev/null 2>&1; then return 0; fi
+    [ "$(dirname "$rel")" = . ] || mkdir_owned "$user" "$home" "$(dirname "$rel")" || return 1
+    if [ ! -e "$dir" ]; then
+        btrfs subvolume create "$dir" >/dev/null || return 1
+    else
+        [ -d "$dir" ] && [ ! -L "$dir" ] || return 0
+        new=$dir.niix-subvol old=$dir.niix-old
+        rm -rf "$new" "$old" 2>/dev/null
+        btrfs subvolume delete "$new" >/dev/null 2>&1
+
+        local nocow cow differ free
+        read -r nocow cow < <(cow_split "$dir")
+        if ((nocow >= cow)); then differ=$cow; else differ=$nocow; fi
+        free=$(($(stat -f -c '%a * %S' "$dir")))
+        if ((differ > 2 * 1073741824 || differ * 2 > free)); then
+            say "~/$rel of $user stays as it is (moving it would take $((differ / 1048576)) MB of space)"
+            return 0
+        fi
+        btrfs subvolume create "$new" >/dev/null || return 1
+        ((nocow >= cow && nocow > 0)) && chattr +C "$new"
+        say "Moving ~/$rel of $user into its own subvolume (the data is shared, not copied)..."
+        if ! cp -a --reflink=auto "$dir/." "$new/" 2>/dev/null; then
+            btrfs subvolume delete "$new" >/dev/null 2>&1
+            say "~/$rel of $user stays as it is (it could not be moved; it is in the home snapshots)"
+            return 0
+        fi
+        files_a=$(find "$dir" | wc -l)
+        files_b=$(find "$new" | wc -l)
+        size_a=$(du -s --apparent-size -B1 "$dir" | cut -f1)
+        size_b=$(du -s --apparent-size -B1 "$new" | cut -f1)
+        if [ "$files_a" != "$files_b" ] || [ "$size_a" != "$size_b" ]; then
+            btrfs subvolume delete "$new" >/dev/null 2>&1
+            say "~/$rel of $user stays as it is (the copy did not match)"
+            return 0
+        fi
+        if ! { mv "$dir" "$old" && mv "$new" "$dir"; }; then
+            [ -e "$dir" ] || mv "$old" "$dir"
+            return 1
+        fi
+        rm -rf "$old"
+    fi
+    case "$rel" in .local/share/Steam | Games) chattr +C "$dir" 2>/dev/null ;; esac
+    in_root chown "$user:" "${dir#"$ROOT"}" 2>/dev/null
+    chmod 755 "$dir" 2>/dev/null
+    [ "$rel" = .cache ] && chmod 700 "$dir"
+    return 0
+}
+
+setup() {
+    local conf=$ROOT/etc/conf.d/snapper user home uid
+    [ "$(findmnt -n -o FSTYPE --target "$ROOT/home")" = btrfs ] || {
+        say "/home is not Btrfs - no home snapshots"
+        return 0
+    }
+    [ -f "$ROOT/etc/snapper/configs/home" ] || {
+        say "no snapper config for /home"
+        return 0
+    }
+    if [ ! -d "$ROOT/home/.snapshots" ]; then
+        btrfs subvolume create "$ROOT/home/.snapshots" >/dev/null || return 1
+    fi
+    chmod 750 "$ROOT/home/.snapshots"
+    setfacl -m g:wheel:rx "$ROOT/home/.snapshots" 2>/dev/null
+    mkdir -p "${conf%/*}"
+    if grep -q '^SNAPPER_CONFIGS=' "$conf" 2>/dev/null; then
+        grep -qE '^SNAPPER_CONFIGS="([^"]* )?home( [^"]*)?"' "$conf" \
+            || sed -i -E 's/^SNAPPER_CONFIGS="([^"]*)"/SNAPPER_CONFIGS="\1 home"/; s/="  *home"/="home"/' "$conf"
+    else
+        echo 'SNAPPER_CONFIGS="root home"' >>"$conf"
+    fi
+    while IFS=: read -r user _ uid _ _ home _; do
+        ((uid >= 1000 && uid < 60000)) || continue
+        [ -d "$ROOT$home" ] || continue
+        for rel in "${EXCLUDE[@]}"; do make_subvolume "$user" "$ROOT$home" "$rel" || say "~/$rel of $user: no subvolume"; done
+    done <"$ROOT/etc/passwd"
+    in_root systemctl enable snapper-timeline.timer snapper-cleanup.timer >/dev/null 2>&1
+    say "Home snapshots: every hour, the last 12 hours and 7 days kept"
+}
+
+case "${1:-}" in
+    setup) setup ;;
+    *)
+        echo "usage: home-snapshots setup [ROOT]" >&2
+        exit 2
+        ;;
+esac

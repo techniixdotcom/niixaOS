@@ -1,0 +1,9 @@
+#!/bin/sh
+
+[ -d /boot/EFI/limine ] || exit 0
+cp /usr/share/limine/BOOTX64.EFI /boot/EFI/limine/ || exit 1
+cp /usr/share/limine/BOOTX64.EFI /boot/EFI/BOOT/ || exit 1
+
+[ -f /boot/niixaos-menu.png ] || cp /usr/local/share/niix/limine-menu.png /boot/niixaos-menu.png 2>/dev/null
+[ -f /etc/niix/secureboot ] && /usr/local/bin/niix-secureboot sign
+exit 0

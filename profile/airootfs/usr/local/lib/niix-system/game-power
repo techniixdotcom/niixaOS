@@ -1,0 +1,29 @@
+#!/bin/bash
+
+set -u
+case "${1:-}" in
+    start | end) /usr/local/bin/niix-replay "game-$1" </dev/null >/dev/null 2>&1 & ;;
+esac
+command -v powerprofilesctl >/dev/null || exit 0
+SAVED=${XDG_RUNTIME_DIR:-/tmp}/niix-game-power
+
+case "${1:-}" in
+    start)
+        now=$(powerprofilesctl get 2>/dev/null) || exit 0
+        [ "$now" = performance ] && exit 0
+
+        powerprofilesctl list 2>/dev/null | grep -q 'performance:' || exit 0
+        powerprofilesctl set performance 2>/dev/null && echo "$now" >"$SAVED"
+        ;;
+    end)
+        [ -f "$SAVED" ] || exit 0
+        before=$(cat "$SAVED")
+        rm -f "$SAVED"
+        [ "$(powerprofilesctl get 2>/dev/null)" = performance ] && powerprofilesctl set "$before" 2>/dev/null
+        ;;
+    *)
+        echo "usage: game-power start|end" >&2
+        exit 2
+        ;;
+esac
+exit 0

@@ -1,0 +1,12 @@
+[Unit]
+Description=niixaOS: Wi-Fi works with iwd, else switch to wpa_supplicant
+After=NetworkManager.service iwd.service
+Wants=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/niix-system/wifi-backend check
+TimeoutStartSec=90
+
+[Install]
+WantedBy=multi-user.target

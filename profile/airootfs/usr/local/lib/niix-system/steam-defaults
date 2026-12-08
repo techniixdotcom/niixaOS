@@ -1,0 +1,326 @@
+#!/usr/bin/python3 -I
+import glob
+import os
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+
+STEAM = os.path.expanduser("~/.local/share/Steam")
+CONFIG = os.path.join(STEAM, "config", "config.vdf")
+LIBRARIES = os.path.join(STEAM, "config", "libraryfolders.vdf")
+DEV_CFG = os.path.join(STEAM, "steam_dev.cfg")
+THREADS_KEY = "unShaderBackgroundProcessingThreads"
+STATE = os.path.join(
+    os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "niix", "steam-defaults"
+)
+OLD_SHADER_MARK = os.path.join(os.path.dirname(STATE), "steam-shader-defaults")
+TOOL_DIRS = ["/usr/share/steam/compatibilitytools.d", os.path.join(STEAM, "compatibilitytools.d")]
+LINUX_FS = {"ext4", "ext3", "btrfs", "xfs", "f2fs"}
+MIN_FREE = 50 * 1024**3
+
+
+def parse(text):
+    pos = 0
+    n = len(text)
+
+    def token():
+        nonlocal pos
+        while pos < n:
+            c = text[pos]
+            if c in " \t\r\n":
+                pos += 1
+            elif text.startswith("//", pos):
+                end = text.find("\n", pos)
+                pos = n if end < 0 else end + 1
+            else:
+                break
+        if pos >= n:
+            return None
+        c = text[pos]
+        if c in "{}":
+            pos += 1
+            return c
+        if c == '"':
+            j = pos + 1
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            s = text[pos + 1 : j]
+            pos = j + 1
+            return ("s", s)
+        j = pos
+        while j < n and text[j] not in ' \t\r\n{}"':
+            j += 1
+        s = text[pos:j]
+        pos = j
+        return ("s", s)
+
+    def block():
+        items = []
+        while True:
+            t = token()
+            if t is None or t == "}":
+                return items
+            if t == "{":
+                raise ValueError("unexpected {")
+            key = t[1]
+            v = token()
+            if v == "{":
+                items.append([key, block()])
+            elif isinstance(v, tuple):
+                items.append([key, v[1]])
+            else:
+                raise ValueError("unexpected end")
+
+    return block()
+
+
+def dump(items, depth=0):
+    out = []
+    tab = "\t" * depth
+    for key, value in items:
+        if isinstance(value, list):
+            out.append(f'{tab}"{key}"\n{tab}{{\n{dump(value, depth + 1)}{tab}}}\n')
+        else:
+            out.append(f'{tab}"{key}"\t\t"{value}"\n')
+    return "".join(out)
+
+
+def find(items, *path, create=False):
+    for name in path:
+        for key, value in items:
+            if key.lower() == name.lower() and isinstance(value, list):
+                items = value
+                break
+        else:
+            if not create:
+                return None
+            new = []
+            items.append([name, new])
+            items = new
+    return items
+
+
+def get(items, name):
+    for key, value in items or []:
+        if key.lower() == name.lower():
+            return value
+    return None
+
+
+def load(path, empty):
+    if not os.path.exists(path):
+        return empty
+    with open(path, encoding="utf-8", errors="surrogateescape") as fh:
+        return parse(fh.read())
+
+
+def save(path, items):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    mode = os.stat(path).st_mode & 0o777 if os.path.exists(path) else 0o644
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".niix.")
+    with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as fh:
+        fh.write(dump(items))
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def proton_tool():
+    cachyos, ge = [], []
+    for folder in TOOL_DIRS:
+        for vdf in glob.glob(os.path.join(folder, "*", "compatibilitytool.vdf")):
+            try:
+                tools = find(load(vdf, []), "compatibilitytools", "compat_tools") or []
+            except (OSError, ValueError):
+                continue
+            for name, info in tools:
+                label = f"{name} {get(info, 'display_name') or ''}".lower()
+                if "cachyos" in label:
+                    cachyos.append(name)
+                elif "ge-proton" in label or "proton-ge" in label:
+                    ge.append(name)
+    if cachyos:
+        return sorted(cachyos)[-1]
+    if ge:
+        return sorted(
+            ge, key=lambda s: [int(x) if x.isdigit() else x for x in s.replace("-", ".").split(".")]
+        )[-1]
+    return None
+
+
+def steam_play(config):
+    tool = proton_tool()
+    if not tool:
+        return False
+    steam = find(config, "InstallConfigStore", "Software", "Valve", "Steam", create=True)
+    mapping = find(steam, "CompatToolMapping", create=True)
+    if get(mapping, "0") is not None:
+        return False
+    mapping.append(["0", [["name", tool], ["config", ""], ["priority", "75"]]])
+    return True
+
+
+def shaders(config, force=False):
+    steam = find(config, "InstallConfigStore", "Software", "Valve", "Steam", create=True)
+    cache = find(steam, "ShaderCacheManager", create=True)
+    for item in cache:
+        if item[0].lower() == "enableshaderbackgroundprocessing":
+            if not force or item[1] == "1":
+                return False
+            item[1] = "1"
+            return True
+    cache.append(["EnableShaderBackgroundProcessing", "1"])
+    return True
+
+
+def shader_threads():
+    if not os.path.exists(os.path.join(STEAM, "steam.sh")):
+        return None
+    try:
+        with open(DEV_CFG, encoding="utf-8", errors="surrogateescape") as fh:
+            text = fh.read()
+    except FileNotFoundError:
+        text = ""
+    if any(line.split()[:1] == [THREADS_KEY] for line in text.splitlines()):
+        return 0
+    cpus = os.cpu_count() or 2
+    threads = max(1, cpus - max(1, cpus // 4))
+    if text and not text.endswith("\n"):
+        text += "\n"
+    fd, tmp = tempfile.mkstemp(dir=STEAM, prefix=".niix.")
+    with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as fh:
+        fh.write(f"{text}{THREADS_KEY} {threads}\n")
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, DEV_CFG)
+    return threads
+
+
+def candidate_drives():
+    try:
+        out = subprocess.run(
+            ["findmnt", "-rn", "-o", "TARGET,FSTYPE"], capture_output=True, text=True, timeout=10
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    found = []
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) != 2:
+            continue
+        target = parts[0].encode().decode("unicode_escape")
+        if not target.startswith("/media/") or parts[1] not in LINUX_FS:
+            continue
+        try:
+            free = shutil.disk_usage(target).free
+        except OSError:
+            continue
+        if free >= MIN_FREE and os.access(target, os.W_OK):
+            found.append(target)
+    return found
+
+
+def libraries(done):
+    if not os.path.exists(LIBRARIES):
+        return [], set()
+    data = load(LIBRARIES, [])
+    folders = find(data, "libraryfolders", create=True)
+    known = {os.path.realpath(get(v, "path") or "") for _k, v in folders if isinstance(v, list)}
+    added, marks = [], set()
+    for drive in candidate_drives():
+        mark = f"library:{drive}"
+        if mark in done:
+            continue
+        marks.add(mark)
+        path = os.path.join(drive, "SteamLibrary")
+        if os.path.realpath(path) in known or any(k.startswith(drive + "/") for k in known):
+            continue
+        try:
+            os.makedirs(os.path.join(path, "steamapps"), exist_ok=True)
+            content = str(random.getrandbits(63))
+            marker = os.path.join(path, "libraryfolder.vdf")
+            if not os.path.exists(marker):
+                with open(marker, "w", encoding="utf-8") as fh:
+                    fh.write(dump([["libraryfolder", [["contentid", content], ["label", ""]]]]))
+        except OSError:
+            continue
+        index = max([int(k) for k, _v in folders if k.isdigit()] + [-1]) + 1
+        folders.append(
+            [
+                str(index),
+                [
+                    ["path", path],
+                    ["label", ""],
+                    ["contentid", content],
+                    ["totalsize", "0"],
+                    ["update_clean_bytes_tally", "0"],
+                    ["time_last_update_verified", "0"],
+                    ["apps", []],
+                ],
+            ]
+        )
+        added.append(drive)
+    if added:
+        save(LIBRARIES, data)
+    return added, marks
+
+
+def notify(title, body):
+    try:
+        subprocess.run(
+            ["notify-send", "-a", "Steam", "-i", "steam", title, body],
+            timeout=5,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def main():
+    try:
+        with open(STATE, encoding="utf-8") as fh:
+            done = set(fh.read().split("\n"))
+    except OSError:
+        done = set()
+    if os.path.exists(OLD_SHADER_MARK):
+        done.add("shaders")
+    new = set()
+    try:
+        config = load(CONFIG, [])
+        changed = False
+        if "steam-play" not in done:
+            changed |= steam_play_done(config, new)
+        if "shaders" not in done:
+            changed |= shaders(config)
+            new.add("shaders")
+        if "shaders-bg" not in done:
+            changed |= shaders(config, force=True)
+            new.add("shaders-bg")
+        if changed:
+            save(CONFIG, config)
+        if "shader-threads" not in done and shader_threads() is not None:
+            new.add("shader-threads")
+        added, marks = libraries(done)
+        new |= marks
+        for drive in added:
+            notify("Game library added", f"{drive} is now a Steam library - pick it when installing a game.")
+    except (OSError, ValueError):
+        pass
+    if new - done:
+        os.makedirs(os.path.dirname(STATE), exist_ok=True)
+        with open(STATE, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(sorted((done | new) - {""})) + "\n")
+    return 0
+
+
+def steam_play_done(config, new):
+    tool = proton_tool()
+    if not tool:
+        return False
+    new.add("steam-play")
+    return steam_play(config)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

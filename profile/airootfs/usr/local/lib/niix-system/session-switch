@@ -1,0 +1,32 @@
+#!/bin/bash
+
+set -uo pipefail
+inst=${1:-}
+uid=${inst%%-*} mode=${inst#*-}
+[[ "$uid" =~ ^[0-9]+$ ]] && ((uid >= 1000)) || {
+    echo "bad user: $inst" >&2
+    exit 2
+}
+user=$(id -nu "$uid" 2>/dev/null) || {
+    echo "no user $uid" >&2
+    exit 2
+}
+case "$mode" in
+    tv) session=niix-steam ;;
+    desktop) session=niix ;;
+    *)
+        echo "bad mode: $mode" >&2
+        exit 2
+        ;;
+esac
+
+loginctl list-sessions --no-legend 2>/dev/null | awk -v u="$uid" '$2 == u' | grep . >/dev/null \
+    || {
+        echo "user $uid is not logged in here" >&2
+        exit 1
+    }
+
+/usr/local/lib/niix-system/login-session set "$session" || exit 1
+echo "Session of $user: $session - restarting the login screen"
+sleep 1
+systemctl restart gdm.service

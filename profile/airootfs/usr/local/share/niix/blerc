@@ -1,0 +1,69 @@
+bleopt exec_errexit_mark= 2>/dev/null
+bleopt exec_elapsed_enabled=0 2>/dev/null
+bleopt term_true_colors=semicolon 2>/dev/null
+
+bleopt prompt_eol_mark= 2>/dev/null
+
+bleopt canvas_winch_action=redraw-prev 2>/dev/null
+bleopt exec_exit_mark= 2>/dev/null
+
+bleopt complete_auto_history= 2>/dev/null
+bleopt complete_auto_menu=350 2>/dev/null
+bleopt complete_menu_maxlines=8 2>/dev/null
+
+function niix/blerc/auto-menu-empty.idle {
+    ble/util/idle.wait-user-input
+    [[ ${_ble_complete_menu_active-} ]] && return 0
+    ((${bleopt_complete_auto_menu:-0} > 0)) || return 1
+    case ${_ble_decode_widget_last-} in
+        ble/widget/self-insert | ble/widget/auto_complete/self-insert | ble/widget/magic-space) ;;
+        *) return 0 ;;
+    esac
+    local text=${_ble_edit_str-}
+    [[ ${_ble_edit_ind-} == "${#text}" && $text == *[![:space:]]*' ' && $text != *$'\n'* ]] || return 0
+    ble/util/idle.sleep-until "$((${_ble_idle_clock_start:-0} + bleopt_complete_auto_menu))" checked && return 0
+    ble/widget/complete auto_menu:show_menu:no-bell
+}
+if declare -F ble/util/idle.push-background >/dev/null 2>&1 \
+    && declare -F ble/util/idle.wait-user-input >/dev/null 2>&1 \
+    && declare -F ble/util/idle.sleep-until >/dev/null 2>&1; then
+    ble/util/idle.push-background niix/blerc/auto-menu-empty.idle
+fi
+
+# Autosuggestions
+ble-face -s auto_complete fg=#6a6a78
+
+# Commands that exist
+ble-face -s command_file fg=#0aff9e
+ble-face -s command_builtin fg=#0aff9e
+ble-face -s command_builtin_dot fg=#0aff9e,bold
+ble-face -s command_alias fg=#0aff9e
+ble-face -s command_function fg=#0aff9e
+ble-face -s command_jobs fg=#0aff9e,bold
+ble-face -s command_keyword fg=#5aa9ff
+ble-face -s command_directory fg=#5aa9ff,underline
+ble-face -s filename_directory fg=#5aa9ff,underline
+
+# Syntax errors
+ble-face -s syntax_error fg=#ff3b6b,bold
+
+# Text in quotes yellow
+ble-face -s syntax_quoted fg=#ffd166
+ble-face -s syntax_varname fg=#ff0a6c
+ble-face -s syntax_param_expansion fg=#ff0a6c
+
+# Key bindings
+function niix/blerc/emacs-enter {
+    ble-bind -m emacs -f 'C-m' 'accept-line syntax'
+    ble-bind -m emacs -f 'RET' 'accept-line syntax'
+}
+blehook/eval-after-load keymap_emacs niix/blerc/emacs-enter
+function niix/blerc/vi-enter {
+    ble-bind -m vi_imap -f 'C-m' 'accept-line syntax'
+    ble-bind -m vi_imap -f 'RET' 'accept-line syntax'
+    ble-bind -m vi_nmap -f 'C-m' 'accept-line syntax'
+    ble-bind -m vi_nmap -f 'RET' 'accept-line syntax'
+}
+blehook/eval-after-load keymap_vi niix/blerc/vi-enter
+
+[[ -r ~/.blerc ]] && source ~/.blerc

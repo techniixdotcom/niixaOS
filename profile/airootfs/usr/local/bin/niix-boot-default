@@ -1,0 +1,97 @@
+#!/bin/bash
+
+set -uo pipefail
+
+CONFS=(/boot/EFI/limine/limine.conf /boot/EFI/BOOT/limine.conf)
+
+die() {
+    echo "niix-boot-default: $*" >&2
+    exit 1
+}
+
+entry_index() {
+    awk -v want="/$2" '
+        /^\/[^\/]/ { n++; line = $0; sub(/[ \t\r]+$/, "", line); if (line == want) { print n; exit } }' "$1"
+}
+
+current() {
+    local conf win nx def
+    for conf in "${CONFS[@]}"; do
+        [[ -r "$conf" ]] || continue
+        win=$(entry_index "$conf" "Windows Boot Manager")
+        [[ -n "$win" ]] || {
+            echo none
+            return
+        }
+        nx=$(entry_index "$conf" "niixaOS")
+        def=$(awk -F: '/^default_entry[ \t]*:/ { gsub(/[ \t\r]/, "", $2); print $2; exit }' "$conf")
+        def=${def:-1}
+        if [[ "$def" == "$win" ]]; then
+            echo windows
+        elif [[ "$def" == "$nx" ]]; then
+            echo niixaos
+        else
+            echo other
+        fi
+        return
+    done
+    echo unknown
+}
+
+set_default() {
+    local conf=$1 index=$2 tmp
+    tmp=$(mktemp "$conf.XXXXXX") || return 1
+    if grep -qE '^default_entry[[:space:]]*:' "$conf"; then
+        sed -E "s/^default_entry[[:space:]]*:.*/default_entry: $index/" "$conf" >"$tmp"
+    else
+
+        awk -v line="default_entry: $index" '!done && /^\// { print line; print ""; done = 1 } { print }' "$conf" >"$tmp"
+    fi || {
+        rm -f "$tmp"
+        return 1
+    }
+    chmod --reference="$conf" "$tmp" 2>/dev/null || true
+    mv -f "$tmp" "$conf"
+}
+
+case "${1:-}" in
+    "")
+        current
+        ;;
+    niixaos | windows)
+        want=$1
+        [[ $EUID -eq 0 ]] || exec pkexec "$(readlink -f "$0")" "$want"
+        changed=0
+        for conf in "${CONFS[@]}"; do
+            [[ -f "$conf" ]] || continue
+            win=$(entry_index "$conf" "Windows Boot Manager")
+            [[ -n "$win" ]] || die "$conf has no Windows entry - this is not a dual-boot install"
+            if [[ "$want" == windows ]]; then
+                index=$win
+            else
+                index=$(entry_index "$conf" "niixaOS")
+                [[ -n "$index" ]] || die "$conf has no niixaOS entry"
+            fi
+            set_default "$conf" "$index" || die "could not write $conf"
+            changed=$((changed + 1))
+        done
+        ((changed > 0)) || die "no boot menu found in /boot/EFI"
+        if [[ "$want" == windows ]]; then
+            echo "Windows now starts by default. The boot menu shows both for 5 seconds."
+        else
+            echo "niixaOS now starts by default. The boot menu shows both for 5 seconds."
+        fi
+        ;;
+    -h | --help)
+        cat <<'EOF'
+Usage: niix-boot-default [niixaos|windows]
+
+  (none)     show the current default: niixaos, windows or none
+  niixaos    start niixaOS by default
+  windows    start Windows by default
+EOF
+        ;;
+    *)
+        die "unknown choice: $1 (niixaos or windows)"
+        ;;
+esac

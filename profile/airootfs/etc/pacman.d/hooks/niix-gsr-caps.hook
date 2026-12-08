@@ -1,0 +1,10 @@
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Target = usr/bin/gsr-kms-server
+
+[Action]
+Description = Letting GPU Screen Recorder see the screen...
+When = PostTransaction
+Exec = /bin/sh -c 'getcap /usr/bin/gsr-kms-server | grep -q cap_sys_admin || setcap cap_sys_admin+ep /usr/bin/gsr-kms-server'

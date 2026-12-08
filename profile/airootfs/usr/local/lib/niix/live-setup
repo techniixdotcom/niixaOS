@@ -1,0 +1,38 @@
+#!/bin/bash
+
+set -u
+if ! id niix &>/dev/null; then
+    useradd -m -G wheel,audio,video,input,storage -s /bin/bash -c "niixaOS Live" niix
+    getent group gamemode >/dev/null && usermod -aG gamemode niix
+fi
+passwd -d niix >/dev/null
+/usr/local/lib/niix-system/login-session autologin niix niix
+
+mkdir -p /etc/dconf/db/local.d
+cat >/etc/dconf/db/local.d/90-niix-live <<'EOF'
+[org/gnome/desktop/screensaver]
+lock-enabled=false
+
+[org/gnome/desktop/session]
+idle-delay=uint32 0
+
+[org/gnome/settings-daemon/plugins/power]
+sleep-inactive-ac-type='nothing'
+sleep-inactive-battery-type='nothing'
+idle-dim=false
+
+[org/gnome/desktop/media-handling]
+automount=false
+automount-open=false
+
+[org/gnome/shell]
+favorite-apps=['org.niixa.Installer.desktop', 'org.gnome.Nautilus.desktop', '@NIIX_BROWSER@', 'org.gnome.DiskUtility.desktop', 'org.gnome.Settings.desktop']
+EOF
+sed -i "s/@NIIX_BROWSER@/$(/usr/local/lib/niix-system/browser-id)/g" /etc/dconf/db/local.d/90-niix-live
+dconf update 2>/dev/null || true
+
+mkdir -p /run/udev/rules.d
+cat >/run/udev/rules.d/90-niix-installer.rules <<'EOF'
+SUBSYSTEM=="block", ENV{DM_NAME}=="cryptroot|niix-check", ENV{UDISKS_IGNORE}="1", ENV{UDISKS_AUTO}="0"
+EOF
+udevadm control --reload 2>/dev/null || true

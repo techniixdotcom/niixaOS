@@ -1,0 +1,1 @@
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="en*|eth*", ENV{DEVTYPE}!="wlan", DRIVERS=="?*", RUN+="/usr/bin/ethtool --set-eee %k eee off"

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Steam TV mode
+Comment=Steam Big Picture full screen, for a TV and a controller
+Exec=/usr/local/bin/niix-session tv --ask
+Icon=steam
+Terminal=false
+Categories=Game;
+Keywords=big picture;tv;couch;controller;gamescope;steam deck;

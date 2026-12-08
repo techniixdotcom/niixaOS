@@ -1,0 +1,11 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = fwupd
+Target = fwupd-efi
+
+[Action]
+Description = Signing the firmware updater for Secure Boot (when set up)...
+When = PostTransaction
+Exec = /usr/local/bin/niix-secureboot sign

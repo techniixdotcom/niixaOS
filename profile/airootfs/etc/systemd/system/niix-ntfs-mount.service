@@ -1,0 +1,11 @@
+[Unit]
+Description=niixaOS: mount the PC's own drives (Windows, exFAT, FAT, Linux) under /media
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/niix-ntfs mount
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,13 @@
+[Unit]
+Description=niixaOS: Wi-Fi power saving off on mains power and during games (no lag spikes)
+After=NetworkManager.service
+ConditionPathExists=!/etc/niix-live
+
+[Service]
+ExecStart=/usr/local/lib/niix-system/wifi-power watch
+Restart=on-failure
+RestartSec=30
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

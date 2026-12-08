@@ -1,0 +1,8 @@
+[Unit]
+Description=niixaOS bufferbloat fix: measure this network's speed
+After=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/niix-qos measure --auto
+TimeoutStartSec=45min

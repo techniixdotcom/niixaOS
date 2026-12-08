@@ -1,0 +1,188 @@
+#!/bin/bash
+
+set -uo pipefail
+
+# USB IDs
+HEADSETS="28de:2000 0bb4:2c87 0bb4:0309 35bd:0101"
+INDEX_HUB="28de:2613"
+STEAMVR_APPID=250820
+CONF=${XDG_CONFIG_HOME:-$HOME/.config}
+XR=$CONF/openxr/1
+OPENVR=$CONF/openvr/openvrpaths.vrpath
+
+usb_ids() {
+    local d
+    for d in /sys/bus/usb/devices/*; do
+        [ -r "$d/idVendor" ] && [ -r "$d/idProduct" ] || continue
+        printf '%s:%s\n' "$(tr 'A-F' 'a-f' <"$d/idVendor")" "$(tr 'A-F' 'a-f' <"$d/idProduct")"
+    done | sort -u
+}
+
+headset() {
+    local ids id
+    ids=$(usb_ids)
+    for id in $HEADSETS; do
+        grep -qxF "$id" <<<"$ids" || continue
+        if grep -qxF "$INDEX_HUB" <<<"$ids"; then
+            echo "Valve Index"
+        else
+            case "$id" in
+                0bb4:*) echo "HTC Vive" ;;
+                35bd:*) echo "Bigscreen Beyond" ;;
+                *) echo "SteamVR headset" ;;
+            esac
+        fi
+        return 0
+    done
+    return 1
+}
+
+steam_root() {
+    local d
+    for d in "$HOME/.local/share/Steam" "$HOME/.steam/steam" "$HOME/.steam/root"; do
+        [ -d "$d/steamapps" ] && {
+            readlink -f "$d"
+            return 0
+        }
+    done
+    return 1
+}
+
+# Every Steam library folder
+libraries() {
+    local root vdf
+    root=$(steam_root) || return 0
+    printf '%s\n' "$root"
+    for vdf in "$root/steamapps/libraryfolders.vdf" "$root/config/libraryfolders.vdf"; do
+        [ -r "$vdf" ] || continue
+        sed -n 's/^[[:space:]]*"path"[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' "$vdf" | sed 's/\\\\/\\/g'
+    done
+}
+
+steamvr_dir() {
+    local lib
+    while IFS= read -r lib; do
+        [ -n "$lib" ] || continue
+        if [ -f "$lib/steamapps/appmanifest_$STEAMVR_APPID.acf" ] && [ -d "$lib/steamapps/common/SteamVR" ]; then
+            printf '%s\n' "$lib/steamapps/common/SteamVR"
+            return 0
+        fi
+    done < <(libraries | awk '!seen[$0]++')
+    return 1
+}
+
+wivrn_running() {
+    pgrep -u "$EUID" -x wivrn-server >/dev/null 2>&1
+}
+
+repair_wivrn_leftovers() {
+    local f target
+    wivrn_running && return 0
+    for f in "$XR"/active_runtime*.json; do
+        [ -L "$f" ] || continue
+        target=$(readlink "$f")
+        case "$target" in *openxr_wivrn*) ;; *) continue ;; esac
+        rm -f "$f"
+        if [ -e "$f.wivrn-backup" ] || [ -L "$f.wivrn-backup" ]; then
+            mv -f "$f.wivrn-backup" "$f"
+        fi
+        echo "niix-steamvr: OpenXR runtime left by WiVRn put back ($f)"
+    done
+    if [ -e "$OPENVR.wivrn-backup" ] && [ -f "$OPENVR" ] \
+        && grep -qE '/opt/xrizer|OpenComposite|VapoR' "$OPENVR"; then
+        mv -f "$OPENVR.wivrn-backup" "$OPENVR"
+        echo "niix-steamvr: OpenVR runtime left by WiVRn put back"
+    elif [ -f "$OPENVR" ] && grep -qE '/opt/xrizer|OpenComposite|VapoR' "$OPENVR" \
+        && ! grep -q 'SteamVR' "$OPENVR"; then
+
+        rm -f "$OPENVR"
+        echo "niix-steamvr: OpenVR runtime left by WiVRn removed (SteamVR sets its own)"
+    fi
+}
+
+set_openxr_runtime() {
+    local manifest="$1/steamxr_linux64.json"
+    [ -f "$manifest" ] || return 0
+    if [ -e "$XR/active_runtime.json" ]; then
+        return 0
+    fi
+    mkdir -p "$XR"
+    rm -f "$XR/active_runtime.json"
+    ln -s "$manifest" "$XR/active_runtime.json" && echo "niix-steamvr: SteamVR is the OpenXR runtime"
+}
+
+offer_install() {
+    local name=$1 flag="${XDG_RUNTIME_DIR:-/tmp}/niix-steamvr-offered" answer
+    [ -e "$flag" ] && return 0
+    : >"$flag"
+    command -v notify-send >/dev/null || return 0
+    answer=$(timeout 900 notify-send --app-name=niixaOS --icon=applications-games \
+        --action=install="Install SteamVR" --action=later="Not now" \
+        "$name connected" \
+        "Its drivers come with SteamVR (free, from Steam). Install it now? Steam opens and asks where to put it." 2>/dev/null) || answer=""
+    if [ "$answer" = install ]; then
+        local steam_cmd=/usr/local/bin/steam
+        [ -x "$steam_cmd" ] || steam_cmd=steam
+        setsid -f "$steam_cmd" "steam://install/$STEAMVR_APPID" >/dev/null 2>&1 </dev/null
+    fi
+}
+
+status() {
+    local name vr target f
+    if name=$(headset); then echo "headset: $name connected"; else echo "headset: none connected (Index, Vive, Vive Pro, Beyond)"; fi
+    if vr=$(steamvr_dir); then
+        echo "SteamVR: installed in $vr"
+        if command -v getcap >/dev/null; then
+            if getcap "$vr/bin/linux64/vrcompositor-launcher" 2>/dev/null | grep -q cap_sys_nice; then
+                echo "SteamVR compositor priority (CAP_SYS_NICE): set"
+            else
+                echo "SteamVR compositor priority (CAP_SYS_NICE): NOT set - niix-steamvr-caps@$(id -un).path sets it"
+            fi
+        fi
+    else
+        echo "SteamVR: not installed (Steam -> Library -> SteamVR)"
+    fi
+    if [ -L "$XR/active_runtime.json" ]; then
+        target=$(readlink "$XR/active_runtime.json")
+        [ -e "$XR/active_runtime.json" ] || target="$target (missing)"
+    elif [ -f "$XR/active_runtime.json" ]; then
+        target="$XR/active_runtime.json"
+    else
+        target=""
+    fi
+    echo "OpenXR runtime: ${target:-none set (SteamVR sets itself when a headset is plugged in)}"
+    [ -f "$OPENVR" ] && echo "OpenVR paths: $(tr -d '\n ' <"$OPENVR" | cut -c1-300)"
+    wivrn_running && echo "WiVRn: running"
+    for f in /usr/lib/udev/rules.d/60-steam-vr.rules /etc/udev/rules.d/60-steam-vr.rules; do
+        [ -f "$f" ] && {
+            echo "device access rules: $f"
+            break
+        }
+    done
+    return 0
+}
+
+case "${1:-}" in
+    --connected)
+        headset >/dev/null
+        exit
+        ;;
+    --status)
+        status
+        exit 0
+        ;;
+    '') ;;
+    *)
+        echo "usage: niix-steamvr [--connected | --status]" >&2
+        exit 2
+        ;;
+esac
+
+name=$(headset) || exit 0
+if vr=$(steamvr_dir); then
+    repair_wivrn_leftovers
+    set_openxr_runtime "$vr"
+else
+    offer_install "$name"
+fi
+exit 0

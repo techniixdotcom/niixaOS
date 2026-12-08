@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Steam (TV mode)
+Comment=Steam Big Picture full screen, like on a Steam Deck - "Switch to Desktop" in Steam's power menu goes back
+Exec=/usr/local/bin/niix-steam-session
+TryExec=/usr/bin/gamescope
+Type=Application
+DesktopNames=gamescope

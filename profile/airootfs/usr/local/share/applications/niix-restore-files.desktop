@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Restore files
+Comment=Get back a deleted or overwritten file from your home folder as it was an hour or a day ago
+Exec=/usr/local/bin/niix-restore-files
+Icon=document-revert
+Terminal=false
+Categories=Utility;System;
+Keywords=undo;deleted;backup;snapshot;history;recover;

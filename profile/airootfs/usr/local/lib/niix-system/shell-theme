@@ -1,0 +1,337 @@
+#!/usr/bin/python3 -I
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from xml.sax.saxutils import escape
+
+import gi
+
+USAGE = """\
+Usage:
+  shell-theme             build the theme for the installed GNOME Shell
+  shell-theme --check     exit 0 when the theme matches the installed GNOME Shell
+  shell-theme --restore   put GNOME Shell's own theme back
+"""
+
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib  # noqa: E402
+
+RESOURCE = "/usr/share/gnome-shell/gnome-shell-theme.gresource"
+DEST = "/usr/share/gnome-shell/theme"
+GLASS = "/usr/local/share/niix/shell-glass.css"
+KEEP = "/var/lib/niix/shell-theme"
+ORIGINAL = f"{KEEP}/gnome-shell-theme.gresource"
+ORIGINAL_VERSION = f"{KEEP}/version"
+ACCENT = "#ff0a6c"
+ACCENT_FG = "#ffffff"
+MARK = "niixaOS shell theme"
+MARK_PATH = "/org/gnome/shell/theme/niixaos-theme"
+THEME = "/org/gnome/shell/theme/"
+SHEETS = ("gnome-shell-dark.css", "gnome-shell-light.css")
+
+
+def say(msg):
+    print(f"shell-theme: {msg}", file=sys.stderr if msg.startswith("!") else sys.stdout)
+
+
+def shell_version():
+    try:
+        out = subprocess.run(
+            ["pacman", "-Q", "gnome-shell"], capture_output=True, text=True, timeout=60
+        ).stdout.split()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return out[1] if len(out) == 2 else ""
+
+
+def load(path):
+    try:
+        return Gio.Resource.load(path)
+    except GLib.Error:
+        return None
+
+
+def entries(res, path="/"):
+    found = []
+    try:
+        names = res.enumerate_children(path, Gio.ResourceLookupFlags.NONE)
+    except GLib.Error:
+        return found
+    for name in names:
+        if name.endswith("/"):
+            found += entries(res, path + name)
+        else:
+            found.append(path + name)
+    return found
+
+
+def data(res, path):
+    try:
+        return res.lookup_data(path, Gio.ResourceLookupFlags.NONE).get_data()
+    except GLib.Error:
+        return None
+
+
+def is_ours(res):
+    return data(res, MARK_PATH) is not None
+
+
+def write_atomic(path, content, mode=0o644):
+    folder = os.path.dirname(path)
+    os.makedirs(folder, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".niix-", dir=folder)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def read(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def tinted(r, g, b):
+    if max(r, g, b) - min(r, g, b) > 10 or not 0 < max(r, g, b) < 0x48:
+        return None
+    v = (r + g + b) / 3
+    return round(v * 0.58), round(v * 0.58), round(v * 0.7)
+
+
+def purple(css):
+    def hex_colour(match):
+        rgb = tinted(*(int(match.group(i), 16) for i in (1, 2, 3)))
+        return "#{:02x}{:02x}{:02x}".format(*rgb) if rgb else match.group(0)
+
+    def rgb_colour(match):
+        rgb = tinted(*(int(match.group(i)) for i in (2, 3, 4)))
+        return "{}({}, {}, {}".format(match.group(1), *rgb) if rgb else match.group(0)
+
+    css = re.sub(r"#([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})\b", hex_colour, css)
+    return re.sub(r"(rgba?)\((\d+),\s*(\d+),\s*(\d+)", rgb_colour, css)
+
+
+def no_shadows(css):
+    def flatten(match):
+        prop, value = match.group(1), match.group(2)
+        if prop == "box-shadow" and "inset" in value:
+            return match.group(0)
+        return f"{prop}: none"
+
+    return re.sub(r"\b(box-shadow|text-shadow|icon-shadow)\s*:\s*([^;}]*)", flatten, css)
+
+
+def stylesheet(original, version):
+    raw = data(original, THEME + "gnome-shell-dark.css")
+    if raw is None:
+        return None
+    css = bytes(raw).decode("utf-8", "replace")
+    css = css.replace("-st-accent-fg-color", ACCENT_FG).replace("-st-accent-color", ACCENT)
+    try:
+        with open(GLASS, encoding="utf-8") as f:
+            glass = f.read()
+        glass = glass.replace(
+            "background-color: rgba(0, 0, 0, 0.93);", "background-color: rgba(0, 0, 0, 0.93) !important;"
+        )
+        css = no_shadows(purple(css)) + "\n" + glass
+    except OSError:
+        say(f"! {GLASS} is missing - no glass")
+    css = (
+        f"/* {MARK} for gnome-shell {version} - made by /usr/local/lib/niix-system/shell-theme;"
+        f" do not edit */\n{css}"
+    )
+    if css.count("\n") < 500 or "-st-accent-" in css:
+        return None
+    return css
+
+
+def build_resource(original, css):
+    files = entries(original)
+    if THEME + "gnome-shell-dark.css" not in files:
+        return None
+    sheet = css.encode("utf-8")
+    with tempfile.TemporaryDirectory(prefix="niix-shell-theme-") as work:
+        src = os.path.join(work, "src")
+        for path in files + [MARK_PATH]:
+            if path == MARK_PATH:
+                content = f"{MARK}\n".encode()
+            elif path.startswith(THEME) and path[len(THEME) :] in SHEETS:
+                content = sheet
+            else:
+                content = data(original, path)
+                if content is None:
+                    return None
+                content = bytes(content)
+            target = os.path.join(src, path.lstrip("/"))
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(target, "wb") as f:
+                f.write(content)
+        xml = os.path.join(work, "theme.gresource.xml")
+        with open(xml, "w", encoding="utf-8") as f:
+            f.write('<?xml version="1.0" encoding="UTF-8"?>\n<gresources>\n  <gresource prefix="/">\n')
+            for path in sorted(files + [MARK_PATH]):
+                f.write(f"    <file>{escape(path.lstrip('/'))}</file>\n")
+            f.write("  </gresource>\n</gresources>\n")
+        out = os.path.join(work, "theme.gresource")
+        try:
+            subprocess.run(
+                ["glib-compile-resources", f"--sourcedir={src}", f"--target={out}", xml],
+                check=True,
+                capture_output=True,
+                timeout=300,
+            )
+        except (OSError, subprocess.SubprocessError) as e:
+            say(f"! glib-compile-resources failed: {e}")
+            return None
+        made = load(out)
+        if made is None or set(entries(made)) != set(files + [MARK_PATH]):
+            return None
+        for path in files:
+            want = (
+                sheet
+                if path.startswith(THEME) and path[len(THEME) :] in SHEETS
+                else bytes(data(original, path))
+            )
+            got = data(made, path)
+            if got is None or bytes(got) != want:
+                return None
+        with open(out, "rb") as f:
+            return f.read()
+
+
+def check():
+    v = shell_version()
+    if not v:
+        return 1
+    for variant in ("dark", "light"):
+        try:
+            with open(f"{DEST}/niixaos-{variant}.css", encoding="utf-8") as f:
+                if not f.readline().startswith(f"/* {MARK} for gnome-shell {v} "):
+                    return 1
+        except OSError:
+            return 1
+    res = load(RESOURCE)
+    if res is None or not is_ours(res) or read(ORIGINAL_VERSION) != v:
+        return 1
+    sheet = data(res, THEME + "gnome-shell-dark.css")
+    return (
+        0
+        if sheet is not None
+        and f"{MARK} for gnome-shell {v} " in bytes(sheet)[:200].decode("utf-8", "replace")
+        else 1
+    )
+
+
+def remove_sheets():
+    for variant in ("dark", "light"):
+        try:
+            os.unlink(f"{DEST}/niixaos-{variant}.css")
+        except FileNotFoundError:
+            pass
+
+
+def restore(version):
+    res = load(RESOURCE)
+    if res is not None and not is_ours(res):
+        return True
+    original = load(ORIGINAL)
+    if original is None or is_ours(original) or read(ORIGINAL_VERSION) != version:
+        say(
+            "! GNOME Shell's own theme isn't kept for this version - "
+            "reinstall it with: sudo pacman -S gnome-shell"
+        )
+        return False
+    with open(ORIGINAL, "rb") as f:
+        write_atomic(RESOURCE, f.read())
+    return True
+
+
+def main():
+    args = sys.argv[1:]
+    if args == ["--check"]:
+        return check()
+    if args not in ([], ["--restore"]):
+        print(USAGE)
+        return 2
+    if os.geteuid() != 0:
+        say("! run as root")
+        return 1
+    version = shell_version()
+    if not version:
+        say("! can't tell which GNOME Shell is installed")
+        return 1
+
+    if args == ["--restore"]:
+        remove_sheets()
+        if not restore(version):
+            return 1
+        say("GNOME Shell's own theme again")
+        return 0
+
+    current = load(RESOURCE)
+    if current is None:
+        remove_sheets()
+        say(f"! {RESOURCE} is missing or damaged - reinstall it with: sudo pacman -S gnome-shell")
+        return 1
+    if is_ours(current):
+        original = load(ORIGINAL)
+        if original is None or is_ours(original) or read(ORIGINAL_VERSION) != version:
+            remove_sheets()
+            say(
+                "! GNOME Shell's own theme isn't kept for this version - "
+                "reinstall it with: sudo pacman -S gnome-shell"
+            )
+            return 1
+    else:
+        with open(RESOURCE, "rb") as f:
+            write_atomic(ORIGINAL, f.read())
+        write_atomic(ORIGINAL_VERSION, f"{version}\n".encode())
+        original = load(ORIGINAL)
+        if original is None:
+            remove_sheets()
+            say(f"! can't keep a copy in {KEEP}")
+            return 1
+
+    css = stylesheet(original, version)
+    if css is None:
+        remove_sheets()
+        restore(version)
+        say(
+            f"! the stylesheet of gnome-shell {version} doesn't look as expected - "
+            "GNOME Shell's own theme shows instead"
+        )
+        return 1
+    for variant in ("dark", "light"):
+        write_atomic(f"{DEST}/niixaos-{variant}.css", css.encode("utf-8"))
+
+    if shutil.which("glib-compile-resources") is None:
+        restore(version)
+        say("! glib-compile-resources (glib2) is missing - the login screen keeps GNOME's own theme")
+        return 1
+    made = build_resource(original, css)
+    if made is None:
+        restore(version)
+        say("! the login screen's theme could not be made - it keeps GNOME's own")
+        return 1
+    write_atomic(RESOURCE, made)
+    say(f"GNOME Shell {version} in niixaOS's pink and glass (desktop and login screen)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,56 @@
+#!/bin/sh
+
+level=${1:-0}
+shift
+
+: "${PROTON_USE_NTSYNC:=1}" "${WINEFSYNC:=1}" "${WINEESYNC:=1}" "${WINE_FULLSCREEN_FSR:=1}"
+: "${WINEDLLOVERRIDES:=winemenubuilder.exe=d}"
+export PROTON_USE_NTSYNC WINEFSYNC WINEESYNC WINE_FULLSCREEN_FSR WINEDLLOVERRIDES
+
+# HDR in games
+hdr_conf=${XDG_CONFIG_HOME:-$HOME/.config}/niix/hdr
+if [ "$(cat "$hdr_conf" 2>/dev/null)" != off ] && [ -n "${WAYLAND_DISPLAY:-}" ] \
+    && [ "$(/usr/local/lib/niix-system/hdr-state 2>/dev/null)" = active ]; then
+    : "${PROTON_ENABLE_WAYLAND:=1}" "${PROTON_ENABLE_HDR:=1}" "${DXVK_HDR:=1}"
+    export PROTON_ENABLE_WAYLAND PROTON_ENABLE_HDR DXVK_HDR
+fi
+
+# Frame-rate limit for every game
+fps=$(sed -n 's/^fps_limit=//p' "${XDG_CONFIG_HOME:-$HOME/.config}/niix/games.conf" 2>/dev/null | tail -n 1)
+case "$fps" in
+    '' | 0 | *[!0-9]*) ;;
+    *)
+        : "${DXVK_FRAME_RATE:=$fps}" "${VKD3D_FRAME_RATE:=$fps}"
+        export DXVK_FRAME_RATE VKD3D_FRAME_RATE
+        ;;
+esac
+
+case "$level" in
+    0) move="__GLX_VENDOR_LIBRARY_NAME" ;;
+    *) move="__NV_PRIME_RENDER_OFFLOAD __NV_PRIME_RENDER_OFFLOAD_PROVIDER __GLX_VENDOR_LIBRARY_NAME __VK_LAYER_NV_optimus DRI_PRIME MESA_VK_DEVICE_SELECT" ;;
+esac
+
+game_env=
+for name in $move; do
+    value=$(printenv "$name") || continue
+    [ -n "$value" ] || continue
+    game_env="${game_env:+$game_env }$name=$value"
+    unset "$name"
+done
+
+[ -n "$game_env" ] && export NIIX_GAME_ENV="$game_env"
+
+if [ -e /usr/lib/libniix-gamegpu.so ]; then
+
+    case ":${LD_PRELOAD:-}:" in
+        *:libniix-gamegpu.so:*) ;;
+        *) export LD_PRELOAD="libniix-gamegpu.so${LD_PRELOAD:+:$LD_PRELOAD}" ;;
+    esac
+fi
+
+if [ "$level" -ge 2 ] 2>/dev/null; then
+    cmd=$1
+    shift
+    exec "$cmd" -cef-disable-gpu "$@"
+fi
+exec "$@"

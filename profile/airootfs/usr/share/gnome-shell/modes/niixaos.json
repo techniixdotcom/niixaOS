@@ -1,0 +1,14 @@
+{
+    "parentMode": "user",
+    "stylesheetName": "niixaos.css",
+    "enabledExtensions": [
+        "dash-to-panel@jderose9.github.com",
+        "arcmenu@arcmenu.com",
+        "appindicatorsupport@rgcjonas.gmail.com",
+        "ding@rastersoft.com",
+        "blur-my-shell@aunetx",
+        "tiling-assistant@leleat-on-github",
+        "clipboard-indicator@tudmotu.com",
+        "niixaos-dropdown@niixa.org"
+    ]
+}
