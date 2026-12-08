@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>Arch Linux, ready to play.</b><br>
-  A fast, encrypted Arch desktop that sets itself up.
+  A fast, encrypted Arch desktop that made for Gaming.
 </p>
 
 <p align="center">
