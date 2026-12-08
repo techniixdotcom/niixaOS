@@ -19,9 +19,6 @@
 <p align="center">
   <img src="dt.png" alt="niixaOS">
 </p>
-
-
-
 Arch is powerful but slow to set up. niixaOS does the setup for you. Boot the USB stick, click **Install NiiX**, answer a few questions, and you get a clean GNOME desktop with your drivers and games ready to go.
 
 ## What you get
@@ -100,27 +97,6 @@ System updates also run on their own every 12 hours, never during a game.
 | Desktop | GNOME on Wayland, dash-to-panel, ArcMenu, NiiX icons |
 | Language | English (en_GB); keyboard and time zone chosen during install |
 
-## Build the ISO yourself
-
-On any x86_64 Linux PC with about 40 GB free and a CPU with AVX2:
-
-```sh
-git clone https://github.com/techniixdotcom/niixarch-install
-cd niixarch-install
-sudo ./build.sh
-```
-
-The build runs inside a throwaway Arch Linux container (podman or docker; podman is installed if neither is there) and takes 30–90 minutes. When it's done:
-
-```
-out/niixaos-YYYY.MM.DD-x86_64.iso          the ISO
-out/niixaos-YYYY.MM.DD-x86_64.iso.sha256   its checksum
-out/build-YYYYMMDD-HHMMSS.log              the full build log
-cache/                                     downloaded packages (makes the next build faster)
-```
-
-GitHub builds it too: every push checks the scripts and builds the ISO, and pushing a tag (`git tag v2026.10.19 && git push origin v2026.10.19`) publishes it as a release.
-
 ### What's where
 
 The ISO is the finished system. The installer copies it to the encrypted disk and adds only what depends on your PC: partitions, user, keyboard, time zone, GPU driver and the boot menu.
@@ -155,3 +131,10 @@ Open an [issue](https://github.com/techniixdotcom/niixarch-install/issues) or us
 ## License
 
 [GPL-3.0](LICENSE)
+
+<p align="center">
+  Peave and Love
+</p>
+<p align="center">
+  the techniix teaam
+</p>
