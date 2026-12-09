@@ -1,0 +1,1 @@
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="045e|046d|044f|0eb7|1532", TAG+="systemd", ENV{SYSTEMD_WANTS}+="niix-device-drivers.service"

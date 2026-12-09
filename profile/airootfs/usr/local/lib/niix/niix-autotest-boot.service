@@ -1,0 +1,10 @@
+[Unit]
+Description=niixaOS automatic test: report the first start
+After=graphical.target
+
+[Service]
+Type=oneshot
+ExecStart=/var/lib/niix-autotest/autotest-boot
+
+[Install]
+WantedBy=graphical.target

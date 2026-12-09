@@ -1,0 +1,363 @@
+#!/bin/bash
+
+set -uo pipefail
+CONF=${XDG_CONFIG_HOME:-$HOME/.config}
+STATE=${XDG_STATE_HOME:-$HOME/.local/state}/niix
+MARK="niixaOS theme"
+VERSION=32
+DESKTOP_VERSION=7
+IMPORT="@import url(\"niixaos.css\"); /* $MARK - remove this line for the apps' own look */"
+
+# Glass
+WIN_A=0.93
+
+# Accent
+PALETTE='@define-color accent_bg_color #ff0a6c;
+@define-color accent_color #ff0a6c;
+@define-color accent_fg_color #ffffff;
+'
+
+GTK4="/* $MARK v$VERSION - written by niix-theme; rewritten at login. */
+$PALETTE
+:root {
+  --accent-bg-color: #ff0a6c;
+  --accent-color: #ff0a6c;
+  --accent-fg-color: #ffffff;
+  --accent-pink: #ff0a6c;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --window-bg-color: rgba(0, 0, 0, $WIN_A);
+    --window-fg-color: #ffffff;
+    --view-bg-color: rgba(0, 0, 0, 0);
+    --view-fg-color: #ffffff;
+    --headerbar-bg-color: transparent;
+    --headerbar-fg-color: #ffffff;
+    --headerbar-backdrop-color: transparent;
+    --headerbar-border-color: rgba(255, 255, 255, 0.07);
+    --sidebar-bg-color: transparent;
+    --sidebar-fg-color: #ffffff;
+    --sidebar-backdrop-color: transparent;
+    --sidebar-border-color: rgba(255, 255, 255, 0.07);
+    --secondary-sidebar-bg-color: transparent;
+    --secondary-sidebar-fg-color: #ffffff;
+    --secondary-sidebar-backdrop-color: transparent;
+    --card-bg-color: rgba(255, 255, 255, 0.05);
+    --card-fg-color: #ffffff;
+    --popover-bg-color: rgba(0, 0, 0, $WIN_A);
+    --popover-fg-color: #ffffff;
+    --dialog-bg-color: rgba(0, 0, 0, $WIN_A);
+    --dialog-fg-color: #ffffff;
+    --thumbnail-bg-color: rgba(255, 255, 255, 0.06);
+  }
+}
+
+window.nautilus-window,
+.nautilus-window.background { background-color: rgba(0, 0, 0, $WIN_A); }
+
+window.csd:not(.maximized):not(.fullscreen):not(.tiled):not(.tiled-left):not(.tiled-right) {
+  box-shadow: 0 0 0 1px rgba(255, 10, 108, 0.30);
+}
+window.csd.maximized, window.csd.fullscreen, window.csd.tiled, window.csd.tiled-left, window.csd.tiled-right {
+  box-shadow: none;
+}
+popover > contents { border: 1px solid rgba(255, 10, 108, 0.35); box-shadow: none; }
+headerbar.default-decoration, window.ssd-frame headerbar, window.ssd-frame .titlebar {
+  background-color: rgba(0, 0, 0, $WIN_A); background-image: none; color: #ffffff;
+}
+dialog sheet, floating-sheet > sheet, bottom-sheet > sheet { box-shadow: 0 0 0 1px rgba(255, 10, 108, 0.30); }
+toast, .osd, .card, .toolbar, .app-notification { box-shadow: none; }
+.card { border: 1px solid rgba(255, 255, 255, 0.07); }
+
+.navigation-sidebar > row:selected,
+.navigation-sidebar > row:selected:hover {
+  background-color: rgba(255, 10, 108, 0.12); box-shadow: inset 3px 0 0 #ff0a6c;
+}
+gridview > child:hover,
+columnview > listview > row:hover,
+listview > row:hover { background-color: rgba(255, 10, 108, 0.10); }
+gridview > child:selected,
+columnview > listview > row:selected,
+listview > row:selected { background-color: rgba(255, 10, 108, 0.24); }
+
+windowcontrols > button {
+  min-width: 40px; min-height: 28px; padding: 0; border-radius: 0;
+  background: none; box-shadow: none;
+}
+windowcontrols > button > image { background: none; box-shadow: none; padding: 0; }
+windowcontrols > button:hover { background-color: rgba(255, 255, 255, 0.08); }
+windowcontrols > button:active { background-color: rgba(255, 255, 255, 0.05); }
+windowcontrols > button.close:hover { background-color: #c42b1c; color: #ffffff; }
+@media (prefers-color-scheme: light) {
+  windowcontrols > button:hover { background-color: rgba(0, 0, 0, 0.06); }
+  windowcontrols > button:active { background-color: rgba(0, 0, 0, 0.04); }
+}
+"
+
+GTK3="/* $MARK v$VERSION - written by niix-theme; rewritten at login. */
+$PALETTE
+window.background, window.background.csd, dialog.background { background-color: rgba(0, 0, 0, $WIN_A); }
+window.background.csd { border-radius: 12px; }
+decoration, decoration:backdrop { box-shadow: 0 0 0 1px rgba(255, 10, 108, 0.30); }
+.maximized decoration, .tiled decoration, .fullscreen decoration, .popup decoration, .csd.popup decoration,
+tooltip.csd decoration, .csd.menu decoration { box-shadow: none; }
+popover.background, popover.background > contents, menu, .menu, .context-menu { box-shadow: none; }
+.view, iconview, treeview.view, textview text, scrolledwindow viewport, list, row:not(:selected),
+placessidebar, placessidebar list, .sidebar, paned > separator, notebook, notebook > stack, statusbar,
+.frame, frame > border { background-color: transparent; }
+headerbar, .titlebar, toolbar, .toolbar, menubar, .location-bar, .path-bar-box, notebook > header {
+  background-color: transparent; background-image: none; box-shadow: none;
+  border-color: rgba(255, 255, 255, 0.07);
+}
+menu, .menu, .context-menu, popover, popover.background, tooltip.background {
+  background-color: rgba(0, 0, 0, $WIN_A); border: 1px solid rgba(255, 255, 255, 0.08);
+}
+entry { background-color: rgba(255, 255, 255, 0.07); }
+button:not(.titlebutton):not(.flat) { background-image: none; background-color: rgba(255, 255, 255, 0.08); }
+scale highlight, progressbar progress, switch:checked { background-color: #ff0a6c; }
+.sidebar row:selected, .navigation-sidebar row:selected,
+placessidebar row:selected { background-color: rgba(255, 10, 108, 0.30); }
+.view:selected, iconview:selected { background-color: rgba(255, 10, 108, 0.30); }
+notebook > header tab:checked { box-shadow: inset 0 -2px #ff0a6c; }
+headerbar button.titlebutton, .titlebar button.titlebutton {
+  min-width: 40px; border-radius: 0; background: none; box-shadow: none;
+}
+headerbar button.titlebutton > image, .titlebar button.titlebutton > image { background: none; box-shadow: none; }
+headerbar button.titlebutton:hover, .titlebar button.titlebutton:hover { background-color: alpha(currentColor, 0.08); }
+headerbar button.titlebutton.close:hover, .titlebar button.titlebutton.close:hover {
+  background-color: #c42b1c; color: #ffffff;
+}
+"
+
+MANGOHUD="# $MARK v$VERSION - written by niix-theme. Delete this line to keep your own changes
+# (MangoJuice changes this file too - then it is yours).
+# Show or hide in a game: Right Shift + F12
+toggle_hud=Shift_R+F12
+legacy_layout=0
+position=top-left
+round_corners=10
+background_alpha=0.55
+background_color=0A0A0E
+font_size=20
+text_color=E8E8EC
+fps
+frametime
+frametime_color=FF0A6C
+gpu_stats
+gpu_temp
+gpu_color=FF0A6C
+cpu_stats
+cpu_temp
+cpu_color=FF0A6C
+vram
+vram_color=FF0A6C
+ram
+ram_color=FF0A6C
+engine_color=FF0A6C
+fps_color_change
+fps_color=FF0A6C,FFD166,0AFF9E
+fps_value=30,60
+"
+
+LOOK_KEYS=(
+    "Kvantum/kvantum.kvconfig General theme"
+    "gtk-3.0/settings.ini Settings gtk-icon-theme-name" "gtk-4.0/settings.ini Settings gtk-icon-theme-name"
+    "gtk-3.0/settings.ini Settings gtk-cursor-theme-name" "gtk-4.0/settings.ini Settings gtk-cursor-theme-name"
+)
+
+put() {
+    local file=$1 content=$2
+    if [ -f "$file" ] && ! head -1 "$file" | grep -qF "$MARK"; then return 0; fi
+    [ -f "$file" ] && [ "$(cat "$file")" = "${content%$'\n'}" ] && return 0
+    mkdir -p "$(dirname "$file")" && printf '%s' "$content" >"$file"
+}
+
+importer() {
+    local css=$1/gtk.css
+    mkdir -p "$1"
+    if [ -f "$css" ] && grep -qF "niixaos.css" "$css"; then return 0; fi
+    if [ -f "$css" ]; then
+        {
+            printf '%s\n' "$IMPORT"
+            cat "$css"
+        } >"$css.niix-tmp" && mv -f "$css.niix-tmp" "$css"
+    else
+        printf '%s\n' "$IMPORT" >"$css"
+    fi
+}
+
+if [ "${1:-}" = --remove ]; then
+    for d in "$CONF/gtk-4.0" "$CONF/gtk-3.0"; do
+        rm -f "$d/niixaos.css"
+        [ -f "$d/gtk.css" ] && sed -i "/niixaos\.css/d" "$d/gtk.css"
+        [ -f "$d/gtk.css" ] && head -1 "$d/gtk.css" | grep -qF "$MARK" && rm -f "$d/gtk.css"
+        [ -f "$d/gtk.css" ] && [ ! -s "$d/gtk.css" ] && rm -f "$d/gtk.css"
+    done
+    f=$CONF/MangoHud/MangoHud.conf
+    [ -f "$f" ] && head -1 "$f" | grep -qF "$MARK" && rm -f "$f"
+    echo "GTK apps are back to their own look (open apps: after restarting them)."
+    exit 0
+fi
+
+for d in "$CONF/gtk-4.0" "$CONF/gtk-3.0"; do
+    [ -f "$d/gtk.css" ] && head -1 "$d/gtk.css" | grep -qF "$MARK v1" && rm -f "$d/gtk.css"
+done
+
+rm -f "$CONF/niix/look.json" "$HOME/.cache/niix/look.css"
+put "$CONF/gtk-4.0/niixaos.css" "$GTK4"
+put "$CONF/gtk-3.0/niixaos.css" "$GTK3"
+importer "$CONF/gtk-4.0"
+importer "$CONF/gtk-3.0"
+put "$CONF/MangoHud/MangoHud.conf" "$MANGOHUD"
+
+/usr/local/lib/niix-system/desktop-keep --once
+
+ini_get() {
+    [ -f "$1" ] || return 0
+    awk -v key="$2" '
+        /^[[:space:]]*\[/ { grp = $0; gsub(/[[:space:]]/, "", grp); next }
+        grp == "[Settings]" {
+            line = $0; sub(/^[[:space:]]+/, "", line)
+            if (index(line, key) == 1) {
+                rest = substr(line, length(key) + 1); sub(/^[[:space:]]*/, "", rest)
+                if (substr(rest, 1, 1) == "=") { v = substr(rest, 2); gsub(/^[[:space:]]+|[[:space:]]+$/, "", v); print v; exit }
+            }
+        }' "$1"
+}
+ini_set() {
+    local f=$1
+    mkdir -p "$(dirname "$f")"
+    [ -f "$f" ] || printf '[Settings]\n' >"$f"
+    grep -q '^[[:space:]]*\[Settings\]' "$f" || printf '\n[Settings]\n' >>"$f"
+    awk -v key="$2" -v val="$3" '
+        /^[[:space:]]*\[/ {
+            if (grp == "[Settings]" && !done) { print key "=" val; done = 1 }
+            grp = $0; gsub(/[[:space:]]/, "", grp); print; next
+        }
+        grp == "[Settings]" {
+            line = $0; sub(/^[[:space:]]+/, "", line)
+            if (index(line, key) == 1 && line ~ ("^" key "[[:space:]]*=")) { if (!done) print key "=" val; done = 1; next }
+        }
+        { print }
+        END { if (!done) print key "=" val }' "$f" >"$f.niix-tmp" && cat "$f.niix-tmp" >"$f"
+    rm -f "$f.niix-tmp"
+}
+
+gtk3_theme() {
+    local ini=$CONF/gtk-3.0/settings.ini cur f
+    mkdir -p "$CONF/gtk-3.0" "$CONF/gtk-4.0"
+    cur=$(ini_get "$ini" gtk-theme-name)
+    case "$cur" in
+        "" | Breeze | Breeze-Dark | Adwaita | Adwaita-dark | adw-gtk3)
+            ini_set "$ini" gtk-theme-name adw-gtk3-dark
+            ini_set "$ini" gtk-application-prefer-dark-theme true
+            ;;
+    esac
+    for f in "$ini" "$CONF/gtk-4.0/settings.ini"; do
+        [ -n "$(ini_get "$f" gtk-icon-theme-name)" ] || ini_set "$f" gtk-icon-theme-name NiiX
+        [ -n "$(ini_get "$f" gtk-cursor-theme-name)" ] || ini_set "$f" gtk-cursor-theme-name Bibata-Modern-Classic
+    done
+    if command -v gsettings >/dev/null; then
+        cur=$(gsettings get org.gnome.desktop.interface gtk-theme 2>/dev/null)
+        case "$cur" in
+            "'adw-gtk3'" | "'Adwaita'" | "'Adwaita-dark'" | "'Breeze'" | "'Breeze-Dark'")
+                gsettings set org.gnome.desktop.interface gtk-theme adw-gtk3-dark 2>/dev/null
+                ;;
+        esac
+    fi
+    return 0
+}
+
+unset_key() {
+    local f=$CONF/$1
+    [ -f "$f" ] || return 0
+    awk -v grp="[$2]" -v key="$3" '
+        /^[[:space:]]*\[/ { cur = $0; sub(/[[:space:]]+$/, "", cur) }
+        cur == grp {
+            line = $0; sub(/^[[:space:]]+/, "", line)
+            if (index(line, key "=") == 1 || index(line, key "[") == 1) next
+        }
+        { print }' "$f" >"$f.niix-tmp" && cat "$f.niix-tmp" >"$f"
+    rm -f "$f.niix-tmp"
+}
+
+gtk3_theme
+
+# Title bar buttons
+titlebar_buttons() {
+    local layout=":minimize,maximize,close" f cur
+    for f in "$CONF/gtk-3.0/settings.ini" "$CONF/gtk-4.0/settings.ini"; do
+        cur=$(ini_get "$f" gtk-decoration-layout)
+        case "$cur" in "" | ":" | "menu:close" | "appmenu:close") ini_set "$f" gtk-decoration-layout "$layout" ;; esac
+    done
+    if command -v gsettings >/dev/null; then
+        cur=$(gsettings get org.gnome.desktop.wm.preferences button-layout 2>/dev/null)
+        case "$cur" in
+            "':'" | "''") gsettings reset org.gnome.desktop.wm.preferences button-layout 2>/dev/null ;;
+        esac
+    fi
+    return 0
+}
+titlebar_buttons
+
+for f in config.json style.css; do
+    [ -L "$CONF/swaync/$f" ] && rm -f "$CONF/swaync/$f"
+done
+rmdir "$CONF/swaync" 2>/dev/null
+rm -f "$HOME/.cache/niix/lock-face"
+
+# New version of the look
+mkdir -p "$STATE"
+if [ "${1:-}" = --reset ] || [ "$(cat "$STATE/theme-version" 2>/dev/null)" != "$VERSION" ]; then
+    for entry in "${LOOK_KEYS[@]}"; do
+        read -r file group key <<<"$entry"
+        unset_key "$file" "${group//_/ }" "$key"
+    done
+
+    rm -rf "$CONF/kdedefaults"
+    gtk3_theme
+    echo "$VERSION" >"$STATE/theme-version"
+fi
+
+# Taskbar
+reset_desktop() {
+    dconf reset -f /org/gnome/shell/extensions/dash-to-panel/ 2>/dev/null
+    dconf reset -f /org/gnome/shell/extensions/blur-my-shell/ 2>/dev/null
+    local pinned
+    pinned=$(dconf read /org/gnome/shell/extensions/arcmenu/pinned-apps 2>/dev/null)
+    dconf reset -f /org/gnome/shell/extensions/arcmenu/ 2>/dev/null
+    [ -n "$pinned" ] && dconf write /org/gnome/shell/extensions/arcmenu/pinned-apps "$pinned" 2>/dev/null
+
+    dconf reset /org/gnome/shell/disable-user-extensions 2>/dev/null
+
+    /usr/local/lib/niix-system/desktop-keep --once
+}
+
+# Reset
+if [ "${1:-}" = --reset ] && command -v dconf >/dev/null; then
+    for key in color-scheme gtk-theme icon-theme cursor-theme cursor-size accent-color font-name; do
+        dconf reset "/org/gnome/desktop/interface/$key" 2>/dev/null
+    done
+    dconf reset /org/gnome/desktop/wm/preferences/button-layout 2>/dev/null
+    reset_desktop
+    echo "$DESKTOP_VERSION" >"$STATE/desktop-version"
+
+elif [ "$(cat "$STATE/desktop-version" 2>/dev/null)" != "$DESKTOP_VERSION" ] && command -v dconf >/dev/null; then
+    reset_desktop
+    echo "$DESKTOP_VERSION" >"$STATE/desktop-version"
+fi
+
+if command -v dconf >/dev/null; then
+    icon=$(dconf read /org/gnome/shell/extensions/arcmenu/menu-button-icon 2>/dev/null)
+    icon=${icon#\'}
+    icon=${icon%\'}
+    case "$icon" in
+        "") ;;
+        /*) [ -r "$icon" ] || dconf reset /org/gnome/shell/extensions/arcmenu/menu-button-icon 2>/dev/null ;;
+        Custom_Icon | Distro_Icon | Arc_Menu_Icon | Menu_Icon)
+            dconf reset /org/gnome/shell/extensions/arcmenu/menu-button-icon 2>/dev/null
+            ;;
+    esac
+fi
+exit 0

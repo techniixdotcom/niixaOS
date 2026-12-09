@@ -1,0 +1,12 @@
+[Unit]
+Description=niixaOS: say when an app was closed because the memory was full
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/local/lib/niix-system/oom-notify
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=graphical-session.target

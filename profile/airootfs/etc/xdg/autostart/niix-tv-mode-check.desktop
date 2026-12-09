@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=niixaOS TV mode check
+Exec=/usr/local/bin/niix-session check
+NoDisplay=true
+OnlyShowIn=GNOME;

@@ -1,0 +1,110 @@
+#!/bin/bash
+
+set -u
+CONF=${XDG_CONFIG_HOME:-$HOME/.config}/niix/replay
+UNIT=niix-replay.service
+CLIPS=$(xdg-user-dir VIDEOS 2>/dev/null || echo "$HOME/Videos")/Clips
+[ "$CLIPS" = /Clips ] && CLIPS=$HOME/Videos/Clips
+
+setting() {
+    local v
+    v=$(sed -n "s/^$1=//p" "$CONF" 2>/dev/null | tail -1)
+    echo "${v:-$2}"
+}
+set_setting() {
+    mkdir -p "${CONF%/*}"
+    {
+        grep -v "^$1=" "$CONF" 2>/dev/null
+        echo "$1=$2"
+    } >"$CONF.new" && mv "$CONF.new" "$CONF"
+}
+running() { systemctl --user is-active --quiet "$UNIT"; }
+notify() { notify-send -a "Instant replay" -i media-record "$@" 2>/dev/null || true; }
+
+start() {
+    running && return 0
+    command -v gpu-screen-recorder >/dev/null || return 0
+    local seconds audio=()
+    seconds=$(setting length 30)
+    [[ "$seconds" =~ ^[0-9]+$ ]] && ((seconds >= 10 && seconds <= 300)) || seconds=30
+    [ "$(setting microphone no)" = yes ] && audio=(-a "default_output|default_input") || audio=(-a default_output)
+    mkdir -p "$CLIPS"
+
+    systemd-run --user --quiet --collect --unit="$UNIT" \
+        -p Nice=5 -p Description="niixaOS instant replay" \
+        gpu-screen-recorder -w screen -f 60 -r "$seconds" -replay-storage ram \
+        -c mp4 "${audio[@]}" -q very_high -k auto -cursor no -v no \
+        -sc /usr/local/lib/niix-system/replay-saved -o "$CLIPS" >/dev/null 2>&1 || true
+}
+stop() {
+    running && systemctl --user stop "$UNIT" 2>/dev/null
+    return 0
+}
+
+case "${1:-status}" in
+    save)
+        if running; then
+            systemctl --user kill -s SIGUSR1 "$UNIT"
+        elif [ "$(setting mode games)" = off ]; then
+            notify "Instant replay is off" "Switch it on in niixaOS Settings -> Games."
+        elif [ "$(setting mode games)" = games ]; then
+            notify "No game running" "Instant replay keeps the last $(setting length 30) seconds while a game runs. For the desktop too, pick \"Always\" in niixaOS Settings -> Games."
+        else
+            start
+            notify "Instant replay started" "Alt+F10 saves the last $(setting length 30) seconds from now on."
+        fi
+        ;;
+    game-start) [ "$(setting mode games)" = games ] && start ;;
+    game-end) [ "$(setting mode games)" = games ] && stop ;;
+    session) [ "$(setting mode games)" = always ] && start ;;
+    mode)
+        case "${2:-}" in
+            games | always | off) set_setting mode "$2" ;;
+            *)
+                echo "usage: niix-replay mode games|always|off" >&2
+                exit 2
+                ;;
+        esac
+        stop
+        [ "$2" = always ] && start
+        ;;
+    length)
+        [[ "${2:-}" =~ ^[0-9]+$ ]] && (($2 >= 10 && $2 <= 300)) || {
+            echo "usage: niix-replay length 10-300" >&2
+            exit 2
+        }
+        set_setting length "$2"
+        if running; then
+            stop
+            start
+        fi
+        ;;
+    microphone)
+        case "${2:-}" in yes | no) set_setting microphone "$2" ;; *)
+            echo "usage: niix-replay microphone yes|no" >&2
+            exit 2
+            ;;
+        esac
+        if running; then
+            stop
+            start
+        fi
+        ;;
+    status)
+        echo "mode: $(setting mode games) - $(setting length 30) seconds, microphone $(setting microphone no)"
+        running && echo "recording into memory now (Alt+F10 saves to $CLIPS)" || echo "not recording now"
+        ;;
+    *)
+        cat >&2 <<'EOF'
+Usage: niix-replay COMMAND
+
+  save                    save the last seconds now (Alt+F10)
+  status                  on or off, and how
+  mode games|always|off   when the replay is kept
+  length SECONDS          seconds kept (10-300)
+  game-start|game-end     called by GameMode
+EOF
+        exit 2
+        ;;
+esac
+exit 0

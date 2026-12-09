@@ -1,0 +1,1 @@
+SUBSYSTEM=="block", ENV{DEVTYPE}=="partition", ENV{ID_FS_TYPE}=="ntfs|BitLocker", ENV{ID_BUS}!="usb", ENV{ID_PATH}!="*-usb-*", ENV{UDISKS_IGNORE}="1"

@@ -1,0 +1,18 @@
+#!/bin/bash
+
+shopt -s nullglob
+for id in helium-browser.desktop helium.desktop; do
+    for dir in /usr/local/share/applications /usr/share/applications; do
+        [ -e "$dir/$id" ] && {
+            echo "$id"
+            exit 0
+        }
+    done
+done
+for f in /usr/share/applications/*.desktop; do
+    if grep -qiE '^Exec=[^ ]*helium' "$f" && ! grep -qi '^NoDisplay=true' "$f"; then
+        basename "$f"
+        exit 0
+    fi
+done
+echo helium-browser.desktop

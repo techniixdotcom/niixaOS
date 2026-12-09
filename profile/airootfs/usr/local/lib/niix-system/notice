@@ -1,0 +1,52 @@
+#!/bin/bash
+
+set -uo pipefail
+
+DIR=${NIIX_NOTICE_DIR:-/var/lib/niix/notices}
+
+send() {
+    notify-send --app-name=niixaOS --icon=dialog-information --urgency="$3" "$1" "$2" 2>/dev/null || true
+}
+
+case "${1:-}" in
+    add)
+        name=$2 title=$3 body=$4 urgency=${5:-normal}
+        mkdir -p "$DIR"
+        printf '%s\n%s\n%s\n' "$urgency" "$title" "$body" >"$DIR/$name"
+
+        loginctl list-users --no-legend 2>/dev/null | while read -r uid user _; do
+            if [[ ! "$uid" =~ ^[0-9]+$ ]] || ((uid < 1000)); then continue; fi
+            [ -S "/run/user/$uid/bus" ] || continue
+            runuser -u "$user" -- env DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
+                notify-send --app-name=niixaOS --icon=dialog-information --urgency="$urgency" "$title" "$body" 2>/dev/null || true
+            home=$(getent passwd "$user" | cut -d: -f6)
+            [ -n "$home" ] && runuser -u "$user" -- mkdir -p "$home/.local/state/niix/notices-seen" 2>/dev/null \
+                && runuser -u "$user" -- touch "$home/.local/state/niix/notices-seen/$name" 2>/dev/null
+        done
+        ;;
+    clear)
+        rm -f "$DIR/${2:?}"
+        ;;
+    show)
+        seen="${XDG_STATE_HOME:-$HOME/.local/state}/niix/notices-seen"
+        mkdir -p "$seen"
+        sleep "${NIIX_NOTICE_DELAY:-5}"
+        for f in "$DIR"/*; do
+            [ -f "$f" ] || continue
+            name=${f##*/}
+            [ -e "$seen/$name" ] && ! [ "$f" -nt "$seen/$name" ] && continue
+            {
+                read -r urgency
+                read -r title
+                read -r body
+            } <"$f"
+            send "$title" "$body" "$urgency"
+            touch "$seen/$name"
+        done
+        ;;
+    *)
+        echo "usage: notice add NAME TITLE BODY [normal|critical] | clear NAME | show" >&2
+        exit 2
+        ;;
+esac
+exit 0

@@ -1,0 +1,55 @@
+#!/bin/bash
+
+set -uo pipefail
+CACHE=${XDG_RUNTIME_DIR:-/tmp}/niix-gpu-name
+IDS=/usr/share/hwdata/pci.ids
+
+slot=$(sed -n 's/^slot=//p' /run/niix/gpu.state 2>/dev/null | head -1)
+if [ -s "$CACHE" ] && [ "$(head -1 "$CACHE")" = "${slot:-any}" ]; then
+    sed -n 2p "$CACHE"
+    exit 0
+fi
+
+# Device
+dev=""
+if [ -n "$slot" ] && [ -d "/sys/bus/pci/devices/$slot" ]; then
+    dev=/sys/bus/pci/devices/$slot
+else
+    for d in /sys/bus/pci/devices/*; do
+        case "$(cat "$d/class" 2>/dev/null)" in
+            0x03*)
+                dev=$d
+                break
+                ;;
+        esac
+    done
+fi
+[ -n "$dev" ] || exit 0
+vid=$(cat "$dev/vendor")
+did=$(cat "$dev/device")
+vid=${vid#0x}
+did=${did#0x}
+
+# Name from pci.ids
+desc=$(awk -v v="$vid" -v d="$did" '
+    /^[0-9a-f]{4} / { inv = ($1 == v); if (inv) vname = substr($0, 7); next }
+    inv && /^\t[0-9a-f]{4} / && $1 == d { sub(/^\t[0-9a-f]{4}  /, ""); print vname "|" $0; exit }
+' "$IDS" 2>/dev/null)
+[ -n "$desc" ] || desc="|$vid:$did"
+vname=${desc%%|*}
+model=${desc#*|}
+
+case "$vname" in
+    "Advanced Micro Devices"* | AMD* | ATI*) vendor=AMD ;;
+    NVIDIA*) vendor=NVIDIA ;;
+    Intel*) vendor=Intel ;;
+    *) vendor="" ;;
+esac
+if [[ "$model" =~ \[([^]]*)\][^[]*$ ]]; then
+    model=${BASH_REMATCH[1]}
+    model=${model%%/*}
+fi
+name=$(printf '%s %s' "$vendor" "$model" | sed 's/^ //')
+
+printf '%s\n%s\n' "${slot:-any}" "$name" >"$CACHE" 2>/dev/null
+echo "$name"

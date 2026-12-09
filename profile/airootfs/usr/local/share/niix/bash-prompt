@@ -1,0 +1,77 @@
+if [[ $- == *i* && -z ${BLE_VERSION-} && -r /usr/share/blesh/ble.sh && ! -e ~/.config/niix/no-blesh ]]; then
+    source /usr/share/blesh/ble.sh --attach=prompt --rcfile /usr/local/share/niix/blerc
+fi
+PROMPT_DIRTRIM=3
+
+# Git branch of the folder
+__niix_git() {
+    local dir=$PWD head
+    while [ -n "$dir" ]; do
+        if [ -e "$dir/.git" ]; then
+            if [ -f "$dir/.git" ]; then
+                head=$(sed -n 's/^gitdir: //p' "$dir/.git" 2>/dev/null)
+                [[ "$head" = /* ]] || head="$dir/$head"
+                head=$(cat "$head/HEAD" 2>/dev/null)
+            else
+                head=$(<"$dir/.git/HEAD") 2>/dev/null
+            fi
+            case "$head" in
+                "ref: refs/heads/"*) __niix_branch=${head#ref: refs/heads/} ;;
+                ?*) __niix_branch=${head:0:7} ;;
+                *) return 1 ;;
+            esac
+            __niix_dirty=""
+            GIT_OPTIONAL_LOCKS=0 git -C "$PWD" diff --no-ext-diff --quiet HEAD -- 2>/dev/null || __niix_dirty=1
+            return 0
+        fi
+        [ "$dir" = / ] && break
+        dir=${dir%/*}
+        [ -n "$dir" ] || dir=/
+    done
+    return 1
+}
+
+__niix_prompt() {
+    local rc=$? line arrow took="" secs
+    [ "${NIIX_PROMPT:-1}" = 0 ] && return
+    local d='\[\e[38;2;74;74;85m\]' pink='\[\e[1;38;2;255;10;108m\]' green='\[\e[1;38;2;10;255;158m\]'
+    local blue='\[\e[1;38;2;90;169;255m\]' yellow='\[\e[38;2;255;209;102m\]' red='\[\e[1;38;2;255;59;107m\]' n='\[\e[0m\]'
+
+    if [ -n "${__niix_t0:-}" ]; then
+        secs=$((EPOCHSECONDS - __niix_t0))
+        if ((secs >= 3)); then
+            if ((secs >= 3600)); then
+                took="$((secs / 3600))h $((secs % 3600 / 60))m"
+            elif ((secs >= 60)); then
+                took="$((secs / 60))m $((secs % 60))s"
+            else took="${secs}s"; fi
+        fi
+    fi
+    __niix_t0=""
+
+    line="${d}┌─[${n}${pink}\u@\h${n}${d}]─[${n}${green}\w${n}${d}]"
+    if __niix_git; then
+        line+="─[${n}${blue} ${__niix_branch}${n}"
+        [ -n "$__niix_dirty" ] && line+=" ${yellow}●${n}"
+        line+="${d}]"
+    fi
+    [ -n "$took" ] && line+="─[${n}${yellow} ${took}${n}${d}]"
+    if ((rc == 0)); then
+        arrow="${d}└─${n}${blue}❯${n}"
+    else
+        arrow="${d}└─${n}${red}✕ ${rc} ❯${n}"
+    fi
+    PS1="${line}${n}\n${arrow} "
+}
+
+# Start time of each command
+if [[ ${BLE_VERSION-} ]]; then
+    __niix_preexec() { __niix_t0=$EPOCHSECONDS; }
+    blehook PREEXEC!=__niix_preexec
+else
+    PS0='${__niix_t0:0:$((__niix_t0 = EPOCHSECONDS, 0))}'
+fi
+case ";${PROMPT_COMMAND:-};" in
+    *";__niix_prompt;"*) ;;
+    *) PROMPT_COMMAND="__niix_prompt${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;;
+esac

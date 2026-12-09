@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Terminal
+Comment=The drop-down terminal of the screen the mouse is on - F12 or Ctrl+Alt+T opens and closes it
+Exec=/usr/local/bin/niix-terminal
+Icon=utilities-terminal
+Terminal=false
+StartupNotify=false
+Categories=System;TerminalEmulator;
+Keywords=terminal;console;shell;command;prompt;bash;

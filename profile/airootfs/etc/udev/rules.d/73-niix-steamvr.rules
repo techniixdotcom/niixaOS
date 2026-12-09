@@ -1,0 +1,4 @@
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="28de", ATTR{idProduct}=="2000", TAG+="systemd", ENV{SYSTEMD_USER_WANTS}+="niix-steamvr.service"
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0bb4", ATTR{idProduct}=="2c87", TAG+="systemd", ENV{SYSTEMD_USER_WANTS}+="niix-steamvr.service"
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0bb4", ATTR{idProduct}=="0309", TAG+="systemd", ENV{SYSTEMD_USER_WANTS}+="niix-steamvr.service"
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="35bd", ATTR{idProduct}=="0101", TAG+="systemd", ENV{SYSTEMD_USER_WANTS}+="niix-steamvr.service"

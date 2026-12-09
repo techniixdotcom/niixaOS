@@ -1,0 +1,181 @@
+#!/bin/bash
+
+set -euo pipefail
+
+# AUR builds
+sed -i -e 's/^#\?MAKEFLAGS=.*/MAKEFLAGS="-j$(nproc)"/' \
+    -e "s/^#\?PKGEXT=.*/PKGEXT='.pkg.tar'/" \
+    -e 's/^#\?COMPRESSZST=.*/COMPRESSZST=(zstd -c -T0 --fast -)/' /etc/makepkg.conf
+
+# Branding
+/usr/local/lib/niix-branding
+for loc in "en_GB.UTF-8 UTF-8" "en_US.UTF-8 UTF-8"; do
+    grep -qxF "$loc" /etc/locale.gen || echo "$loc" >>/etc/locale.gen
+done
+
+# Every language the installer offers
+while IFS='|' read -r code _; do
+    case "$code" in
+        '' | '#'*) continue ;;
+        *@*) loc="$code UTF-8" ;;
+        *) loc="$code.UTF-8 UTF-8" ;;
+    esac
+    grep -qxF "$loc" /etc/locale.gen || echo "$loc" >>/etc/locale.gen
+done </usr/local/share/niix/languages
+locale-gen
+grep -qx fastfetch /etc/skel/.bashrc || echo fastfetch >>/etc/skel/.bashrc
+
+command -v flatpak >/dev/null \
+    && flatpak override --system --filesystem=xdg-config/gtk-4.0:ro --filesystem=xdg-config/gtk-3.0:ro 2>/dev/null || true
+
+if getent group gamemode >/dev/null; then
+    awk -F: '$3 >= 1000 && $3 < 60000 { print $1 }' /etc/passwd | while IFS= read -r u; do
+        id -nG "$u" 2>/dev/null | grep -qw gamemode || usermod -aG gamemode "$u" || true
+    done
+fi
+
+# niixaOS prompt in every terminal
+grep -q niix/bash-prompt /etc/bash.bashrc 2>/dev/null \
+    || echo '[ -r /usr/local/share/niix/bash-prompt ] && . /usr/local/share/niix/bash-prompt' >>/etc/bash.bashrc
+
+# Files that packages own
+install -D -m 644 /usr/local/share/niix/bluetooth-main.conf /etc/bluetooth/main.conf
+rm -f /etc/niix/le-audio
+
+mkdir -p /etc/pacman.d/hooks
+ln -sf /dev/null /etc/pacman.d/hooks/zz-sbctl.hook
+
+# Services
+systemctl disable sddm.service niix-panel-orientation.service niix-tablet-switch.service 2>/dev/null || true
+systemctl enable gdm NetworkManager NetworkManager-dispatcher systemd-resolved \
+    bluetooth power-profiles-daemon iio-sensor-proxy \
+    niix-gpu niix-hardware
+
+systemctl disable niix-bt-autoconnect.service 2>/dev/null || true
+rm -f /etc/systemd/system/bluetooth.target.wants/niix-bt-autoconnect.service \
+    /usr/lib/systemd/system-sleep/niix-bt-autoconnect
+
+# Irqbalance stays off
+systemctl disable irqbalance.service 2>/dev/null || true
+
+systemctl disable niix-touch-longpress.service 2>/dev/null || true
+
+# Clock set from the internet
+systemctl enable systemd-timesyncd.service
+systemctl disable NetworkManager-wait-online.service 2>/dev/null || true
+
+# Wi-Fi through iwd
+systemctl enable niix-wifi-check.service
+/usr/local/lib/niix-system/wifi-backend sync
+
+mkdir -p /etc/systemd/network
+ln -sfn /dev/null /etc/systemd/network/80-iwd.link
+
+[ -x /usr/bin/gsr-kms-server ] && { getcap /usr/bin/gsr-kms-server | grep -q cap_sys_admin || setcap cap_sys_admin+ep /usr/bin/gsr-kms-server; }
+systemctl mask dnsmasq
+systemctl --global enable niix-display.service niix-notices.service niix-oom-notify.service niix-game-check.service niix-replay-session.service
+
+# Hardware tools
+systemctl enable niix-hardware-apps.service
+systemctl --global enable niix-solaar.service
+
+systemctl --global enable niix-steamvr.service
+
+# SteamVR installed before now
+getent passwd | awk -F: '$3 >= 1000 && $3 < 60000 { print $1 }' | while read -r u; do
+    /usr/local/bin/niix-steamvr-caps "$u" || true
+done
+
+systemctl --global disable niix-automount.service niix-shell.service niix-wallpaper.service niix-idle.service \
+    niix-clipboard.service niix-tablet.service niix-bt-agent.service 2>/dev/null || true
+/usr/local/lib/niix-system/hardware-apps || true
+systemctl --global reenable niix-theme.service niix-idle.service niix-desktop-keep.service
+systemctl --global disable niix-zen-pins.service 2>/dev/null || true
+rm -f /etc/systemd/user/default.target.wants/niix-zen-pins.service /etc/systemd/user/graphical-session-pre.target.wants/niix-zen-pins.service
+
+# Saved passwords
+systemctl --global enable niix-keyring.service niix-keyring-ask.service
+
+rm -f /etc/systemd/user/graphical-session.target.wants/niix-padnav.service
+systemctl set-default graphical.target
+
+# LAVD
+if systemctl cat scx_loader.service &>/dev/null; then
+    systemctl enable scx_loader.service
+    systemctl disable ananicy-cpp.service 2>/dev/null || true
+elif systemctl cat scx.service &>/dev/null; then
+    systemctl enable scx.service
+    systemctl disable ananicy-cpp.service 2>/dev/null || true
+else
+    systemctl enable ananicy-cpp.service 2>/dev/null || true
+fi
+
+# Desktop
+rm -f /etc/dconf/db/local.d/00-niix-gtk /etc/dconf/db/local.d/01-niix-system /etc/dconf/db/local.d/02-niix-mutter \
+    /etc/dconf/db/local.d/10-niix-nonags /etc/dconf/db/local.d/90-niix-live
+rm -rf /etc/dconf/db/local.d/locks/10-niix-nonags
+
+# Browser
+browser=$(/usr/local/lib/niix-system/browser-id)
+sed -i "s/@NIIX_BROWSER@/$browser/g" /etc/dconf/db/local.d/00-niix-gnome /etc/xdg/mimeapps.list
+command -v dconf >/dev/null && dconf update
+
+/usr/local/lib/niix-system/shell-theme || true
+
+rm -rf /usr/local/share/gnome-shell/extensions/ddterm@amezin.github.com
+rm -rf /usr/share/gnome-shell/extensions/niixaos-glass@niixa.org /etc/niix/glass /etc/polkit-1/rules.d/94-niix-glass.rules
+/usr/local/lib/niix-system/gnome-extensions update --quiet || true
+systemctl enable niix-gnome-extensions.timer
+
+for schemas in /usr/share/gnome-shell/extensions/niixaos-*@niixa.org/schemas; do
+    if [ -d "$schemas" ]; then
+        glib-compile-schemas --strict "$schemas"
+    fi
+done
+
+# One look
+rm -rf /usr/share/sddm /etc/sddm.conf.d /etc/xdg/hypr /usr/local/share/niix/hypr /usr/local/share/niix/desktop \
+    /usr/local/lib/niix-desktop /usr/local/lib/niix-hyprbars /usr/local/lib/niix/hyprland \
+    /usr/local/share/fonts/dseg /etc/xdg/kitty /etc/xdg/xfce4 /usr/share/xfce4/helpers/niix-kitty.desktop
+rm -f /usr/share/wayland-sessions/hyprland*.desktop /usr/share/wayland-sessions/weston.desktop \
+    /usr/share/wayland-sessions/gnome-classic*.desktop
+fc-cache -f >/dev/null 2>&1 || true
+
+# No extra tray icons
+rm -f /etc/xdg/autostart/nm-applet.desktop
+rm -f /usr/share/color-schemes/Breeze*.colors /usr/share/color-schemes/Oxygen*.colors
+rm -rf /usr/share/themes/Breeze /usr/share/themes/Breeze-Dark
+
+rm -rf /usr/share/plasma/look-and-feel/org.niixa.desktop /usr/share/plasma/look-and-feel/org.niixa.desktop.light \
+    /usr/share/plasma/desktoptheme/niixaos /usr/share/plasma/desktoptheme/niixaos-light \
+    /usr/share/aurorae/themes/niixaos /usr/share/aurorae/themes/niixaos-light
+rm -f /usr/share/color-schemes/NiiX.colors /usr/share/color-schemes/NiiXLight.colors
+if [ -d /usr/share/Kvantum ]; then
+    find /usr/share/Kvantum -mindepth 1 -maxdepth 1 ! -name Windows-modern -exec rm -rf {} +
+fi
+
+rm -rf /usr/local/share/plasma/shells/org.kde.plasma.desktop
+
+systemctl disable niix-hyprbars.service 2>/dev/null || true
+
+if [ -f /usr/share/applications/steam.desktop ]; then
+    sed 's|^Exec=/usr/bin/steam|Exec=/usr/local/bin/steam|' /usr/share/applications/steam.desktop \
+        >/usr/local/share/applications/steam.desktop
+fi
+
+rm -f /var/lib/niix/zen-policies.json /var/lib/niix/zen-policies.written /var/lib/niix/zen-extension-ids.json \
+    /etc/pacman.d/hooks/niix-browser-policies.hook
+
+# Tidier menu
+/usr/local/lib/niix-system/hide-apps
+update-desktop-database /usr/local/share/applications /usr/share/applications 2>/dev/null || true
+
+/usr/local/bin/niix-iconify --quiet --force
+
+/usr/local/lib/niix-system/icon-gaps || true
+gtk-update-icon-cache -f /usr/share/icons/NiiX
+
+if [ -d /etc/polkit-1/rules.d ] && getent group polkitd >/dev/null; then
+    chown root:polkitd /etc/polkit-1/rules.d
+    chmod 750 /etc/polkit-1/rules.d
+fi

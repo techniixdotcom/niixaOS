@@ -1,0 +1,11 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Path
+Target = usr/lib/modules/*/vmlinuz
+Target = usr/src/*/dkms.conf
+
+[Action]
+Description = Checking the drivers for the installed kernels...
+When = PostTransaction
+Exec = /usr/local/lib/niix-system/driver-check post

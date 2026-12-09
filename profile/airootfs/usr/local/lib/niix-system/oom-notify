@@ -1,0 +1,13 @@
+#!/bin/bash
+
+set -uo pipefail
+journalctl -f -n0 -o cat -u systemd-oomd.service 2>/dev/null | while IFS= read -r line; do
+    case "$line" in
+        *Killed*) ;;
+        *) continue ;;
+    esac
+
+    app=$(grep -o '[a-z]*-[^ /]*\.scope' <<<"$line" | head -1 | sed -E 's/^app-(gnome|flatpak)-//; s/^app-//; s/-[0-9]+\.scope$//; s/\.scope$//; s/@.*//')
+    notify-send -a niixaOS -i dialog-warning "${app:-An app} was closed - the memory was full" \
+        "niixaOS closed it so the computer would not freeze. Closing other apps (or browser tabs) before a big game helps." 2>/dev/null
+done

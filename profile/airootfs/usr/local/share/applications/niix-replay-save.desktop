@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Save instant replay
+Comment=Saves the last seconds of the game (Alt+F10 - the key Nvidia's ShadowPlay uses)
+Exec=/usr/local/bin/niix-replay save
+Icon=media-record
+NoDisplay=true

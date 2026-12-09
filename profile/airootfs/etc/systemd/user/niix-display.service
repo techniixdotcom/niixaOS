@@ -1,0 +1,12 @@
+[Unit]
+Description=niixaOS: monitors at native resolution and highest refresh rate
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/local/bin/niix-display
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

@@ -1,0 +1,14 @@
+[Unit]
+Description=niixaOS: the start menu's layout, logo and glass kept after GNOME Shell starts
+PartOf=graphical-session.target
+After=graphical-session.target org.gnome.Shell@wayland.service
+ConditionPathExists=/usr/bin/gnome-shell
+ConditionUser=!@system
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/niix-system/desktop-keep
+TimeoutStartSec=90
+
+[Install]
+WantedBy=graphical-session.target

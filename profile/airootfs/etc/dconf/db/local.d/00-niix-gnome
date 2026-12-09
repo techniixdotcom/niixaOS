@@ -1,0 +1,314 @@
+[org/gnome/desktop/interface]
+color-scheme='prefer-dark'
+gtk-theme='adw-gtk3-dark'
+icon-theme='NiiX'
+cursor-theme='Bibata-Modern-Classic'
+cursor-size=24
+accent-color='pink'
+font-name='Noto Sans 10'
+document-font-name='Noto Sans 10'
+monospace-font-name='Hack Nerd Font 11'
+enable-hot-corners=false
+show-battery-percentage=true
+clock-show-weekday=false
+clock-show-seconds=false
+
+[org/gnome/desktop/wm/preferences]
+button-layout=':minimize,maximize,close'
+action-double-click-titlebar='toggle-maximize'
+
+[org/gnome/desktop/background]
+picture-uri='file:///usr/share/backgrounds/niix/niix-background.png'
+picture-uri-dark='file:///usr/share/backgrounds/niix/niix-background.png'
+picture-options='zoom'
+primary-color='#000000'
+
+[org/gnome/desktop/screensaver]
+picture-uri='file:///usr/share/backgrounds/niix/niix-background.png'
+picture-options='zoom'
+primary-color='#000000'
+lock-enabled=true
+lock-delay=uint32 0
+
+[org/gnome/desktop/sound]
+event-sounds=false
+input-feedback-sounds=false
+
+# Terminal
+[org/gnome/desktop/applications/terminal]
+exec='/usr/local/bin/niix-terminal-here'
+exec-arg='--'
+
+[org/gtk/settings/file-chooser]
+sort-directories-first=true
+
+[org/gtk/gtk4/settings/file-chooser]
+sort-directories-first=true
+
+# Input
+[org/gnome/desktop/peripherals/mouse]
+accel-profile='flat'
+
+[org/gnome/desktop/peripherals/touchpad]
+tap-to-click=true
+two-finger-scrolling-enabled=true
+
+[org/gnome/desktop/peripherals/keyboard]
+numlock-state=true
+
+# Power
+[org/gnome/settings-daemon/plugins/power]
+sleep-inactive-ac-type='nothing'
+sleep-inactive-battery-type='suspend'
+sleep-inactive-battery-timeout=900
+idle-dim=true
+power-button-action='interactive'
+
+[org/gnome/desktop/session]
+idle-delay=uint32 0
+
+# Windows
+[org/gnome/mutter]
+center-new-windows=true
+overlay-key='Super_L'
+
+# Keys
+[org/gnome/desktop/wm/keybindings]
+close=['<Alt>F4', '<Super>q']
+minimize=['<Super>m']
+show-desktop=['<Super>d']
+switch-applications=@as []
+switch-applications-backward=@as []
+switch-windows=['<Alt>Tab']
+switch-windows-backward=['<Shift><Alt>Tab']
+toggle-fullscreen=['<Super>f']
+toggle-maximized=['<Super>Up']
+maximize=@as []
+switch-to-workspace-left=['<Primary><Super>Left']
+switch-to-workspace-right=['<Primary><Super>Right']
+
+[org/gnome/shell/keybindings]
+show-screenshot-ui=['<Super><Shift>s', 'Print']
+screenshot=['<Shift>Print']
+toggle-overview=['<Super>Tab']
+toggle-application-view=@as []
+toggle-message-tray=['<Super>n']
+toggle-quick-settings=['<Super>a']
+focus-active-notification=@as []
+
+[org/gnome/settings-daemon/plugins/media-keys]
+home=['<Super>e']
+control-center=['<Super>i']
+search=['<Super>s']
+custom-keybindings=['/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/niix-taskmanager/', '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/niix-replay/']
+
+[org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/niix-taskmanager]
+name='Task manager'
+binding='<Primary><Shift>Escape'
+command='missioncenter'
+
+[org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/niix-replay]
+name='Save the instant replay of a game'
+binding='<Alt>F10'
+command='/usr/local/bin/niix-replay save'
+
+# Shell
+[org/gnome/shell]
+favorite-apps=['org.gnome.Nautilus.desktop', '@NIIX_BROWSER@', 'steam.desktop', 'net.lutris.Lutris.desktop', 'com.heroicgameslauncher.hgl.desktop', 'io.element.Element.desktop', 'vlc.desktop', 'io.github.kolunmi.Bazaar.desktop', 'org.niixa.Settings.desktop']
+welcome-dialog-last-shown-version='999'
+
+# Taskbar
+[org/gnome/shell/extensions/dash-to-panel]
+multi-monitors=false
+panel-position='BOTTOM'
+panel-size=48
+panel-element-positions='{"0":[{"element":"showAppsButton","visible":false,"position":"stackedTL"},{"element":"activitiesButton","visible":false,"position":"stackedTL"},{"element":"leftBox","visible":true,"position":"stackedTL"},{"element":"centerBox","visible":true,"position":"stackedTL"},{"element":"taskbar","visible":true,"position":"stackedTL"},{"element":"rightBox","visible":true,"position":"stackedBR"},{"element":"dateMenu","visible":true,"position":"stackedBR"},{"element":"systemMenu","visible":true,"position":"stackedBR"},{"element":"desktopButton","visible":true,"position":"stackedBR"}],"1":[{"element":"showAppsButton","visible":false,"position":"stackedTL"},{"element":"activitiesButton","visible":false,"position":"stackedTL"},{"element":"leftBox","visible":true,"position":"stackedTL"},{"element":"centerBox","visible":true,"position":"stackedTL"},{"element":"taskbar","visible":true,"position":"stackedTL"},{"element":"rightBox","visible":true,"position":"stackedBR"},{"element":"dateMenu","visible":true,"position":"stackedBR"},{"element":"systemMenu","visible":true,"position":"stackedBR"},{"element":"desktopButton","visible":true,"position":"stackedBR"}],"2":[{"element":"showAppsButton","visible":false,"position":"stackedTL"},{"element":"activitiesButton","visible":false,"position":"stackedTL"},{"element":"leftBox","visible":true,"position":"stackedTL"},{"element":"centerBox","visible":true,"position":"stackedTL"},{"element":"taskbar","visible":true,"position":"stackedTL"},{"element":"rightBox","visible":true,"position":"stackedBR"},{"element":"dateMenu","visible":true,"position":"stackedBR"},{"element":"systemMenu","visible":true,"position":"stackedBR"},{"element":"desktopButton","visible":true,"position":"stackedBR"}],"3":[{"element":"showAppsButton","visible":false,"position":"stackedTL"},{"element":"activitiesButton","visible":false,"position":"stackedTL"},{"element":"leftBox","visible":true,"position":"stackedTL"},{"element":"centerBox","visible":true,"position":"stackedTL"},{"element":"taskbar","visible":true,"position":"stackedTL"},{"element":"rightBox","visible":true,"position":"stackedBR"},{"element":"dateMenu","visible":true,"position":"stackedBR"},{"element":"systemMenu","visible":true,"position":"stackedBR"},{"element":"desktopButton","visible":true,"position":"stackedBR"}]}'
+appicon-style='NORMAL'
+appicon-margin=4
+appicon-padding=6
+dot-position='BOTTOM'
+dot-style-focused='SEGMENTED'
+dot-style-unfocused='DASHES'
+dot-color-dominant=false
+dot-color-override=true
+dot-color-1='#ff0a6c'
+dot-color-2='#ff0a6c'
+dot-color-3='#ff0a6c'
+dot-color-4='#ff0a6c'
+dot-color-unfocused-different=true
+dot-color-unfocused-1='#9f9fad'
+dot-color-unfocused-2='#9f9fad'
+dot-color-unfocused-3='#9f9fad'
+dot-color-unfocused-4='#9f9fad'
+focus-highlight=true
+focus-highlight-dominant=false
+focus-highlight-color='#ffffff'
+focus-highlight-opacity=10
+highlight-appicon-hover-background-color='rgba(255, 255, 255, 0.10)'
+trans-use-custom-bg=true
+trans-bg-color='#000000'
+trans-use-custom-opacity=true
+trans-panel-opacity=0.93
+trans-use-dynamic-opacity=false
+trans-use-border=true
+trans-border-use-custom-color=true
+trans-border-custom-color='rgba(255, 255, 255, 0.07)'
+group-apps=true
+isolate-workspaces=true
+show-favorites=true
+show-favorites-all-monitors=true
+show-running-apps=true
+show-window-previews=true
+window-preview-title-position='TOP'
+show-showdesktop-hover=true
+show-showdesktop-delay=600
+showdesktop-button-width=8
+show-activities-button=false
+hide-overview-on-startup=true
+stockgs-keep-dash=false
+stockgs-keep-top-panel=false
+stockgs-panelbtn-click-only=true
+intellihide=false
+hot-keys=true
+hotkeys-overlay-combo='TEMPORARILY'
+scroll-panel-action='NOTHING'
+tray-size=16
+tray-padding=3
+status-icon-padding=-1
+leftbox-padding=-1
+
+# Start menu
+[org/gnome/shell/extensions/arcmenu]
+menu-layout='Eleven'
+position-in-panel='Left'
+dash-to-panel-standalone=true
+menu-button-appearance='Icon'
+menu-button-icon='/usr/share/pixmaps/niixarch-logo.png'
+menu-button-icon-size=28
+button-padding=7
+force-menu-location='Off'
+menu-height=650
+left-panel-width=375
+right-panel-width=200
+arcmenu-hotkey=['Super_L', 'Super_R']
+enable-menu-hotkey=true
+hide-overview-on-startup=true
+show-activities-button=false
+multi-monitor=false
+override-menu-theme=true
+menu-background-color='rgba(0, 0, 0, 0.93)'
+menu-foreground-color='rgb(255, 255, 255)'
+menu-border-color='rgba(255, 255, 255, 0.08)'
+menu-border-width=1
+menu-border-radius=12
+menu-separator-color='rgba(255, 255, 255, 0.08)'
+menu-item-hover-bg-color='rgba(255, 10, 108, 0.16)'
+menu-item-hover-fg-color='rgb(255, 255, 255)'
+menu-item-active-bg-color='rgba(255, 10, 108, 0.30)'
+menu-item-active-fg-color='rgb(255, 255, 255)'
+search-entry-border-radius=(true, 25)
+pinned-apps=[{'id': '@NIIX_BROWSER@'}, {'id': 'org.gnome.Nautilus.desktop'}, {'id': 'steam.desktop'}, {'id': 'net.lutris.Lutris.desktop'}, {'id': 'com.heroicgameslauncher.hgl.desktop'}, {'id': 'io.element.Element.desktop'}, {'id': 'vlc.desktop'}, {'id': 'io.github.kolunmi.Bazaar.desktop'}, {'id': 'org.gnome.TextEditor.desktop'}, {'id': 'org.gnome.Calculator.desktop'}, {'id': 'io.missioncenter.MissionCenter.desktop'}, {'id': 'org.gnome.DiskUtility.desktop'}, {'id': 'org.gnome.Settings.desktop'}, {'id': 'org.niixa.Settings.desktop'}]
+eleven-layout-extra-shortcuts=[{'icon': 'org.gnome.Nautilus', 'id': 'org.gnome.Nautilus.desktop'}, {'id': 'org.gnome.Settings.desktop'}, {'id': 'org.niixa.Settings.desktop'}]
+context-menu-items=[{'id': 'org.gnome.Nautilus.desktop'}, {'id': 'io.missioncenter.MissionCenter.desktop'}, {'id': 'org.gnome.Settings.desktop'}, {'id': 'org.niixa.Settings.desktop'}, {'id': 'ArcMenu_Separator', 'name': 'Separator', 'icon': 'list-remove-symbolic'}, {'id': 'ArcMenu_PowerOptions', 'name': 'Power Options', 'icon': 'system-shutdown-symbolic'}, {'id': 'ArcMenu_ShowDesktop', 'name': 'Show Desktop', 'icon': 'computer-symbolic'}]
+show-update-notification-v64=false
+
+# Glass
+[org/gnome/shell/extensions/blur-my-shell]
+settings-version=2
+pipelines={'pipeline_default': {'name': <'Default'>, 'effects': <[<{'type': <'native_static_gaussian_blur'>, 'id': <'effect_000000000000'>, 'params': <{'radius': <10>, 'brightness': <1>, 'unscaled_radius': <5>}>}>]>}, 'pipeline_niix_glass': {'name': <'niixaOS glass'>, 'effects': <[<{'type': <'native_static_gaussian_blur'>, 'id': <'effect_000000000001'>, 'params': <{'radius': <10>, 'brightness': <0.6>, 'unscaled_radius': <5>}>}>]>}}
+
+[org/gnome/shell/extensions/blur-my-shell/panel]
+blur=true
+pipeline='pipeline_niix_glass'
+static-blur=true
+override-background=false
+override-background-dynamically=false
+force-light-text=false
+unblur-in-overview=false
+
+[org/gnome/shell/extensions/blur-my-shell/overview]
+blur=true
+pipeline='pipeline_default'
+style-components=1
+
+[org/gnome/shell/extensions/blur-my-shell/appfolder]
+blur=false
+
+[org/gnome/shell/extensions/blur-my-shell/dash-to-dock]
+blur=false
+
+# Windows behind glass
+[org/gnome/shell/extensions/blur-my-shell/applications]
+blur=true
+customize=true
+sigma=10
+brightness=0.6
+opacity=255
+dynamic-opacity=false
+enable-all=false
+whitelist=['org.niixa.Terminal', 'org.gnome.Nautilus', 'org.gnome.Settings', 'org.gnome.TextEditor', 'org.gnome.Calculator', 'org.gnome.DiskUtility', 'io.missioncenter.MissionCenter', 'net.lutris.Lutris', 'io.github.kolunmi.Bazaar', 'org.niixa.Settings', 'org.niixa.Installer']
+blacklist=@as []
+blur-on-overview=false
+unblur-when-fullscreen=true
+blur-menus=true
+
+# Menus
+[org/gnome/shell/extensions/blur-my-shell/popup]
+blur=false
+blur-behind-dialogs=false
+
+[org/gnome/shell/extensions/blur-my-shell/lockscreen]
+pipeline='pipeline_default'
+
+[org/gnome/shell/extensions/blur-my-shell/screenshot]
+pipeline='pipeline_default'
+
+[org/gnome/shell/extensions/blur-my-shell/window-list]
+blur=false
+
+# Snapping
+[org/gnome/shell/extensions/tiling-assistant]
+last-version-installed=999
+import-layout-examples=false
+enable-tiling-popup=true
+tile-left-half=['<Super>Left']
+tile-right-half=['<Super>Right']
+tile-maximize=@as []
+tile-maximize-horizontally=@as []
+tile-maximize-vertically=@as []
+tile-top-half=@as []
+tile-bottom-half=@as []
+tile-topleft-quarter=@as []
+tile-topright-quarter=@as []
+tile-bottomleft-quarter=@as []
+tile-bottomright-quarter=@as []
+restore-window=['<Super>Down']
+center-window=@as []
+toggle-tiling-popup=@as []
+toggle-always-on-top=@as []
+tile-edit-mode=@as []
+auto-tile=@as []
+search-popup-layout=@as []
+activate-layout0=@as []
+activate-layout1=@as []
+activate-layout2=@as []
+activate-layout3=@as []
+debugging-show-tiled-rects=@as []
+debugging-free-rects=@as []
+
+# Clipboard history
+[org/gnome/shell/extensions/clipboard-indicator]
+toggle-menu=['<Super>v']
+display-mode=3
+cache-images=false
+paste-on-select=true
+
+# Desktop icons
+[org/gnome/shell/extensions/ding]
+show-trash=true
+show-home=false
+start-corner='top-left'
+
+# Tray icons
+[org/gnome/shell/extensions/appindicator]
+legacy-tray-enabled=true

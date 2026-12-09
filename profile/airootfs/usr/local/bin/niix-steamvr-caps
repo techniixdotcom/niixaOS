@@ -1,0 +1,101 @@
+#!/usr/bin/python3 -I
+import os
+import pwd
+import re
+import stat
+import struct
+import sys
+
+CAP_SYS_NICE = 23
+XATTR = "security.capability"
+VFS_CAP_REVISION_2 = 0x02000000
+VFS_CAP_FLAGS_EFFECTIVE = 0x000001
+REL = "steamapps/common/SteamVR/bin/linux64/vrcompositor-launcher"
+VDF_PATH = re.compile(r'^\s*"path"\s*"(.*)"\s*$')
+
+
+def has_sys_nice(fd):
+    try:
+        data = os.getxattr(fd, XATTR)
+    except OSError:
+        return False
+    if len(data) < 12:
+        return False
+    magic, permitted = struct.unpack_from("<II", data)
+    return bool(magic & VFS_CAP_FLAGS_EFFECTIVE) and bool(permitted & (1 << CAP_SYS_NICE))
+
+
+def grant(path, uid):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != uid:
+            return
+        if os.pread(fd, 4, 0) != b"\x7fELF":
+            return
+        if has_sys_nice(fd):
+            return
+        bit = 1 << CAP_SYS_NICE
+        value = struct.pack("<IIIII", VFS_CAP_REVISION_2 | VFS_CAP_FLAGS_EFFECTIVE, bit, bit, 0, 0)
+        try:
+            os.setxattr(fd, XATTR, value)
+            print(f"SteamVR compositor: CAP_SYS_NICE set ({path})")
+        except OSError as e:
+            print(
+                f"SteamVR compositor: CAP_SYS_NICE could not be set on {path}: {e.strerror}"
+                " (a drive without Linux file attributes?)"
+            )
+    finally:
+        os.close(fd)
+
+
+def read_small_text(path, uid, limit=1 << 20):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return ""
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != uid or st.st_size > limit:
+            return ""
+        return os.read(fd, limit).decode("utf-8", "replace")
+    finally:
+        os.close(fd)
+
+
+def libraries(root, uid):
+    seen = [root]
+    for vdf in (
+        os.path.join(root, "steamapps", "libraryfolders.vdf"),
+        os.path.join(root, "config", "libraryfolders.vdf"),
+    ):
+        for line in read_small_text(vdf, uid).splitlines():
+            m = VDF_PATH.match(line)
+            if not m:
+                continue
+            lib = m.group(1).replace("\\\\", "\\")
+            if lib.startswith("/") and lib not in seen:
+                seen.append(lib)
+    return seen
+
+
+def main():
+    if len(sys.argv) < 2 or not sys.argv[1]:
+        return 0
+    try:
+        user = pwd.getpwnam(sys.argv[1])
+    except KeyError:
+        return 0
+    if not user.pw_dir or user.pw_uid == 0:
+        return 0
+    root = os.path.join(user.pw_dir, ".local", "share", "Steam")
+    for lib in libraries(root, user.pw_uid):
+        grant(os.path.join(lib, REL), user.pw_uid)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

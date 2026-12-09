@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=niixaOS Settings
+Comment=Games, instant replay, the headset's microphone, hotspot, updates - what niixaOS adds to Settings
+Exec=/usr/local/bin/niix-settings
+Icon=niix-settings
+Terminal=false
+Categories=System;Settings;
+Keywords=niixaos;replay;fps;hdr;games;hotspot;headset;microphone;update;keyboard;language;terminal;
+StartupNotify=true

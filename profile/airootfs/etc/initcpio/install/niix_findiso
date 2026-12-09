@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+
+build() {
+    local mod
+
+    for mod in loop exfat vfat ntfs3 ext4 xfs udf nls_cp437 nls_iso8859-1 nls_utf8; do
+        add_module "${mod}?"
+    done
+
+    add_binary blkid
+    add_binary losetup
+    add_binary mount
+    add_binary umount
+
+    add_runscript
+}
+
+help() {
+    cat <<HELPEOF
+Finds the live image when the ISO is a file on a USB drive (Ventoy's normal
+mode, or an .iso copied onto a stick) and attaches it for archiso. List it
+after archiso and archiso_loop_mnt.
+HELPEOF
+}

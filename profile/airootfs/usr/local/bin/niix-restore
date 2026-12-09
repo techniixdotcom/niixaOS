@@ -1,0 +1,148 @@
+#!/bin/bash
+
+set -uo pipefail
+DIR=/boot/niix-snapshots
+
+[ "$EUID" -eq 0 ] || exec sudo "$0" "$@"
+dev=$(findmnt -n --nofsroot -o SOURCE / | head -1)
+top=$(mktemp -d)
+cleanup() {
+    umount "$top" 2>/dev/null
+    rmdir "$top" 2>/dev/null
+}
+trap cleanup EXIT
+mount -o subvolid=5 "$dev" "$top" || {
+    echo "Could not mount the system drive ($dev)."
+    exit 1
+}
+BEFORE="" YES=false
+for arg in "$@"; do
+    case "$arg" in --yes) YES=true ;; *) BEFORE=$arg ;; esac
+done
+pretty() {
+    local s=${1#@niix-before-update-}
+    case "$1" in
+        @niix-before-upgrade) echo "before the last upgrade from an ISO" ;;
+        *) echo "before the update of $(date -d "${s:0:4}-${s:4:2}-${s:6:2} ${s:9:2}:${s:11:2}" '+%-d %b %Y %H:%M' 2>/dev/null || echo "$s")" ;;
+    esac
+}
+mapfile -t found < <(find "$top" -mindepth 1 -maxdepth 1 \( -name '@niix-before-update-*' -o -name '@niix-before-upgrade' \) -printf '%f\n' | sort -r)
+if [ -z "$BEFORE" ]; then
+    running=$(findmnt -n -o FSROOT / | sed 's|^/||')
+    if [[ "$running" == @niix-before-* ]]; then
+        BEFORE=$running
+    elif ((${#found[@]} == 0)); then
+        echo "There is no earlier system to go back to."
+        exit 1
+    elif ((${#found[@]} == 1)); then
+        BEFORE=${found[0]}
+    else
+        echo "Which system should come back?"
+        for i in "${!found[@]}"; do echo "  $((i + 1)))  niixaOS $(pretty "${found[i]}")"; done
+        read -rp "Number: " pick
+        [[ "$pick" =~ ^[0-9]+$ ]] && ((pick >= 1 && pick <= ${#found[@]})) || {
+            echo "Nothing was changed."
+            exit 1
+        }
+        BEFORE=${found[pick - 1]}
+    fi
+fi
+[[ "$BEFORE" == @niix-before-* && "$BEFORE" != */* ]] || {
+    echo "Not a niixaOS snapshot: $BEFORE"
+    exit 1
+}
+[ -d "$top/$BEFORE" ] || {
+    if [ "$BEFORE" = @niix-before-upgrade ]; then
+        echo "There is no system from before an upgrade to go back to."
+    else
+        echo "There is no snapshot $BEFORE."
+    fi
+    exit 1
+}
+
+if ! $YES; then
+    echo "This puts back niixaOS as it was $(pretty "$BEFORE")."
+    echo "Your home folder, games and files stay as they are now."
+    read -rp "Type yes to go on: " answer
+    [ "$answer" = yes ] || {
+        echo "Nothing was changed."
+        exit 1
+    }
+fi
+
+# Subvolumes
+delete_tree() {
+    local sub
+    btrfs subvolume list -o "$top/$1" 2>/dev/null \
+        | awk '{ $1 = $2 = $3 = $4 = $5 = $6 = $7 = $8 = ""; sub(/^ +/, ""); print length, $0 }' \
+        | sort -rn | cut -d' ' -f2- | while IFS= read -r sub; do btrfs subvolume delete "$top/$sub" >/dev/null 2>&1; done
+    btrfs subvolume delete "$top/$1" >/dev/null 2>&1
+}
+
+# Earlier undos
+for old in "$top"/@niix-undone-*; do
+    [ -d "$old" ] || continue
+    name=${old##*/}
+    findmnt -n -o FSROOT / | grep -qx "/$name" || delete_tree "$name"
+done
+
+stamp=$(date +%Y%m%d-%H%M%S)
+mv "$top/@" "$top/@niix-undone-$stamp" || {
+    echo "Could not move the current system aside - nothing was changed."
+    exit 1
+}
+if ! btrfs subvolume snapshot "$top/$BEFORE" "$top/@" >/dev/null; then
+    mv "$top/@niix-undone-$stamp" "$top/@"
+    echo "Could not copy the snapshot - nothing was changed."
+    exit 1
+fi
+
+sed -i -E '/^[^#]*[[:space:]]btrfs[[:space:]]/ { s/subvolid=[0-9]+,//; s/,subvolid=[0-9]+// }' "$top/@/etc/fstab"
+sed -i -E '/^[^#]*[[:space:]]\/[[:space:]]+btrfs[[:space:]]/ s#(^|[[:space:],])subvol=/?'"$BEFORE"'([,[:space:]]|$)#\1subvol=/@\2#' "$top/@/etc/fstab"
+
+# Subvolumes inside the system
+btrfs subvolume list -o "$top/@niix-undone-$stamp" 2>/dev/null \
+    | awk '{ $1 = $2 = $3 = $4 = $5 = $6 = $7 = $8 = ""; sub(/^ +/, ""); print length, $0 }' \
+    | sort -n | cut -d' ' -f2- | while IFS= read -r sub; do
+    rel=${sub#"@niix-undone-$stamp"/}
+    [ "$rel" != "$sub" ] || continue
+    [ -e "$top/@niix-undone-$stamp/$rel" ] || continue
+    mkdir -p "$top/@/$(dirname "$rel")"
+    rmdir "$top/@/$rel" 2>/dev/null
+    [ -e "$top/@/$rel" ] || mv "$top/$sub" "$top/@/$rel"
+done
+
+k=/boot/vmlinuz-linux-cachyos-before-upgrade i=/boot/initramfs-linux-cachyos-before-upgrade.img
+if [ "$BEFORE" != @niix-before-upgrade ]; then
+    k=$DIR/${BEFORE#@}/vmlinuz-linux-cachyos i=$DIR/${BEFORE#@}/initramfs-linux-cachyos.img
+fi
+if [ -f "$k" ] && [ -f "$i" ]; then
+    if ! { cp "$k" /boot/vmlinuz-linux-cachyos && cp "$i" /boot/initramfs-linux-cachyos.img; }; then
+        echo "Could not copy the boot files - the EFI partition may be full. Do not restart; ask for help."
+        exit 1
+    fi
+else
+    kdir=""
+    for d in "$top"/@/usr/lib/modules/*/; do
+        [ "$(cat "${d}pkgbase" 2>/dev/null)" = linux-cachyos ] && [ -f "${d}vmlinuz" ] && kdir=$d
+    done
+    [ -n "$kdir" ] || {
+        echo "The snapshot has no kernel. Do not restart; ask for help."
+        exit 1
+    }
+    cp "${kdir}vmlinuz" /boot/vmlinuz-linux-cachyos || {
+        echo "Could not copy the kernel. Do not restart; ask for help."
+        exit 1
+    }
+    mount --bind /boot "$top/@/boot"
+    arch-chroot "$top/@" mkinitcpio -p linux-cachyos
+    rc=$?
+    umount "$top/@/boot"
+    [ "$rc" -eq 0 ] || {
+        echo "The boot image could not be built. Do not restart; ask for help."
+        exit 1
+    }
+fi
+echo
+echo "Done - restart the computer. niixaOS starts as it was $(pretty "$BEFORE")."
+echo "(The system you had until now is kept as @niix-undone-$stamp until the next restore.)"

@@ -1,0 +1,179 @@
+#!/bin/bash
+
+set -uo pipefail
+
+KEEP=${NIIX_SNAP_KEEP:-2}
+PREFIX=@niix-before-update-
+BOOT=${NIIX_BOOT:-/boot}
+DIR=$BOOT/niix-snapshots
+CONFS=("$BOOT/EFI/limine/limine.conf" "$BOOT/EFI/BOOT/limine.conf")
+KERNEL=vmlinuz-linux-cachyos
+IMAGE=initramfs-linux-cachyos.img
+MIB=1048576
+TOP=""
+
+say() { echo "niixaOS snapshot: $*"; }
+
+cleanup() { [ -n "$TOP" ] && {
+    umount "$TOP" 2>/dev/null
+    rmdir "$TOP" 2>/dev/null
+}; }
+trap cleanup EXIT
+
+mount_top() {
+    local dev
+    [ -e /etc/niix-live ] && return 1
+    [ "$(findmnt -n -o FSTYPE /)" = btrfs ] || return 1
+    dev=$(findmnt -n --nofsroot -o SOURCE / | head -1)
+    TOP=$(mktemp -d /run/niix-snapshots.XXXXXX) || return 1
+    mount -o subvolid=5 "$dev" "$TOP" 2>/dev/null || {
+        rmdir "$TOP"
+        TOP=""
+        return 1
+    }
+}
+
+running_subvol() { findmnt -n -o FSROOT / | sed 's|^/||'; }
+
+list() {
+    [ -n "$TOP" ] || return 0
+    find "$TOP" -mindepth 1 -maxdepth 1 -name "${PREFIX}*" -printf '%f\n' 2>/dev/null | sort -r
+}
+
+# 20261030-140512
+pretty() {
+    local s=${1#"$PREFIX"}
+    date -d "${s:0:4}-${s:4:2}-${s:6:2} ${s:9:2}:${s:11:2}" '+%-d %b %Y %H:%M' 2>/dev/null || echo "$s"
+}
+
+delete_tree() {
+    local sub
+    btrfs subvolume list -o "$TOP/$1" 2>/dev/null \
+        | awk '{ $1 = $2 = $3 = $4 = $5 = $6 = $7 = $8 = ""; sub(/^ +/, ""); print length, $0 }' \
+        | sort -rn | cut -d' ' -f2- | while IFS= read -r sub; do btrfs subvolume delete "$TOP/$sub" >/dev/null 2>&1; done
+    btrfs subvolume delete "$TOP/$1" >/dev/null 2>&1
+}
+
+# Menu
+sync_menu() {
+    local conf cmdline name tmp entries=""
+    for name in $(list); do
+        [ -f "$DIR/${name#@}/$KERNEL" ] && [ -f "$DIR/${name#@}/$IMAGE" ] || continue
+        entries+="${entries:+$'\n'}$name"
+    done
+    for conf in "${CONFS[@]}"; do
+        [ -f "$conf" ] || continue
+        cmdline=$(awk '/^\/(niixaOS|NiiX Arch)[[:space:]]*$/ { e = 1; next } /^\// { e = 0 }
+                       e && /^[[:space:]]*cmdline:/ { sub(/^[[:space:]]*cmdline:[[:space:]]*/, ""); print; exit }' "$conf")
+        tmp=$conf.niix-tmp
+        {
+            awk '/^\// { skip = ($0 ~ /^\/niixaOS - before the update of /) } !skip' "$conf" \
+                | awk '{ l[NR] = $0 } END { n = NR; while (n > 0 && l[n] ~ /^[[:space:]]*$/) n--; for (i = 1; i <= n; i++) print l[i] }'
+            if [ -n "$entries" ] && [[ "$cmdline" =~ rootflags=subvol=/?@([[:space:],]|$) ]]; then
+                while IFS= read -r name; do
+                    printf '\n/niixaOS - before the update of %s\n    protocol: linux\n    path: boot():/niix-snapshots/%s/%s\n    cmdline: %s\n    module_path: boot():/niix-snapshots/%s/%s\n' \
+                        "$(pretty "$name")" "${name#@}" "$KERNEL" \
+                        "$(sed -E 's#rootflags=subvol=/?@([[:space:],]|$)#rootflags=subvol='"$name"'\1#' <<<"$cmdline")" \
+                        "${name#@}" "$IMAGE"
+                done <<<"$entries"
+            fi
+        } >"$tmp" && mv -f "$tmp" "$conf" || rm -f "$tmp"
+    done
+
+    for name in "$DIR"/*/; do
+        [ -d "$name" ] || continue
+        name=${name%/}
+        name=${name##*/}
+        [ -d "$TOP/@$name" ] || rm -rf "${DIR:?}/$name"
+    done
+    return 0
+}
+
+take() {
+    local name newest stamp age k i avail need victim
+    [ -e /etc/niix/no-boot-snapshots ] && return 0
+    [ -n "${SNAP_PAC_SKIP:-}" ] && return 0
+    mount_top || return 0
+    [ "$(running_subvol)" = @ ] || return 0
+    mountpoint -q "$BOOT" || return 0
+    newest=$(list | head -1)
+    if [ -n "$newest" ]; then
+        stamp=${newest#"$PREFIX"}
+        age=$(($(date +%s) - $(date -d "${stamp:0:4}-${stamp:4:2}-${stamp:6:2} ${stamp:9:2}:${stamp:11:2}:${stamp:13:2}" +%s 2>/dev/null || echo 0)))
+        ((age >= 0 && age < 3600)) && return 0
+    fi
+    name=$PREFIX$(date +%Y%m%d-%H%M%S)
+    btrfs subvolume snapshot "$TOP/@" "$TOP/$name" >/dev/null 2>&1 || {
+        say "could not be made"
+        return 0
+    }
+
+    sed -i -E '/^[^#]*[[:space:]]btrfs[[:space:]]/ { s/subvolid=[0-9]+,//; s/,subvolid=[0-9]+// }' "$TOP/$name/etc/fstab"
+    sed -i -E '/^[^#]*[[:space:]]\/[[:space:]]+btrfs[[:space:]]/ s#(^|[[:space:],])subvol=/?@([,[:space:]]|$)#\1subvol=/'"$name"'\2#' \
+        "$TOP/$name/etc/fstab"
+
+    list | tail -n +$((KEEP + 1)) | while IFS= read -r victim; do
+        delete_tree "$victim"
+        rm -rf "${DIR:?}/${victim#@}"
+    done
+
+    find "$TOP" -mindepth 1 -maxdepth 1 -name '@niix-undone-*' -printf '%f\n' 2>/dev/null | while IFS= read -r victim; do
+        stamp=${victim#@niix-undone-}
+        stamp=$(date -d "${stamp:0:4}-${stamp:4:2}-${stamp:6:2}" +%s 2>/dev/null) || continue
+        (($(date +%s) - stamp > 7 * 86400)) && delete_tree "$victim"
+    done
+
+    k=$(stat -c %s "$BOOT/$KERNEL" 2>/dev/null || echo 0)
+    i=$(stat -c %s "$BOOT/$IMAGE" 2>/dev/null || echo 0)
+
+    need=$((k + i + i / 2 + 24 * MIB))
+    avail=$(($(stat -f -c '%a * %S' "$BOOT")))
+
+    while ((avail < need)); do
+        victim=$(list | tail -n +2 | tac | while IFS= read -r v; do [ -d "$DIR/${v#@}" ] && {
+            echo "$v"
+            break
+        }; done)
+        [ -n "$victim" ] || break
+        rm -rf "${DIR:?}/${victim#@}"
+        avail=$(($(stat -f -c '%a * %S' "$BOOT")))
+    done
+    if ((k > 0 && i > 0 && avail >= need)) && mkdir -p "$DIR/${name#@}" \
+        && cp "$BOOT/$KERNEL" "$DIR/${name#@}/$KERNEL" && cp "$BOOT/$IMAGE" "$DIR/${name#@}/$IMAGE"; then
+        say "the system before this update can be started from the boot menu"
+    else
+        rm -rf "${DIR:?}/${name#@}"
+        say "made, but no room on the EFI partition for its menu entry ('sudo niix-restore' still goes back to it)"
+    fi
+    sync_menu
+    return 0
+}
+
+booted() {
+    local sub when
+    sub=$(running_subvol)
+    case "$sub" in
+        "$PREFIX"*) when="before the update of $(pretty "$sub")" ;;
+        @niix-before-upgrade) when="before the last upgrade" ;;
+        *)
+            /usr/local/lib/niix-system/notice clear booted-snapshot >/dev/null 2>&1
+            return 0
+            ;;
+    esac
+    /usr/local/lib/niix-system/notice add booted-snapshot "niixaOS as it was $when" \
+        "This is a snapshot. To keep it as your system, run: sudo niix-restore - or restart and pick niixaOS to go back to the current system." \
+        normal >/dev/null 2>&1
+    return 0
+}
+
+case "${1:-}" in
+    take) take ;;
+    sync) mount_top && sync_menu ;;
+    list) mount_top && for n in $(list); do printf '%s %s\n' "$n" "$(pretty "$n")"; done ;;
+    booted) booted ;;
+    *)
+        echo "usage: boot-snapshots take|sync|list|booted" >&2
+        exit 2
+        ;;
+esac
+exit 0

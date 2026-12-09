@@ -1,0 +1,78 @@
+#!/bin/bash
+
+set -euo pipefail
+
+say() { echo "niix-customize: $*"; }
+
+# Package sources
+install -m 644 /usr/local/share/niix/pacman.conf /etc/pacman.conf
+
+cat >/etc/pacman.d/mirrorlist <<'EOF'
+Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch
+Server = https://mirror.rackspace.com/archlinux/$repo/os/$arch
+Server = https://mirrors.kernel.org/archlinux/$repo/os/$arch
+EOF
+
+for ml in /etc/pacman.d/cachyos-mirrorlist /etc/pacman.d/cachyos-v3-mirrorlist /etc/pacman.d/cachyos-v4-mirrorlist; do
+    [ -f "$ml" ] || continue
+    awk '
+        /^[[:space:]]*Server[[:space:]]*=[[:space:]]*https?:\/\/cdn77\.cachyos\.org/     { cdn[++c] = $0; next }
+        /^[[:space:]]*Server[[:space:]]*=[[:space:]]*https?:\/\/archlinux\.cachyos\.org/ { prim[++p] = $0; next }
+        /^[[:space:]]*Server[[:space:]]*=/                                                { oth[++o] = $0; next }
+        { head[++h] = $0 }
+        END {
+            for (i = 1; i <= h; i++) print head[i]
+            if (p + o > 0) {
+                for (i = 1; i <= p; i++) print prim[i]
+                for (i = 1; i <= o; i++) print oth[i]
+                for (i = 1; i <= c; i++) print "#" cdn[i] "  # disabled by niixaOS (flaky cdn77)"
+            } else for (i = 1; i <= c; i++) print cdn[i]
+        }' "$ml" >"$ml.new"
+    if [ -s "$ml.new" ]; then mv -f "$ml.new" "$ml"; else rm -f "$ml.new"; fi
+done
+
+mkdir -p /etc/default
+printf 'SCX_SCHEDULER=scx_lavd\nSCX_FLAGS=\n' >/etc/default/scx
+
+# Firewall
+[ -f /etc/default/ufw ] && sed -i 's/^IPV6=.*/IPV6=yes/' /etc/default/ufw
+ufw default deny incoming
+ufw default allow outgoing
+ufw default deny routed
+ufw logging low
+for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fe80::/10 fd00::/8; do
+    ufw allow in proto udp from "$net" to any port 27031:27036 comment 'Steam Remote Play (LAN)'
+    ufw allow in proto tcp from "$net" to any port 27036:27037 comment 'Steam Remote Play (LAN)'
+    ufw allow in proto udp from "$net" to any port 5353 comment 'mDNS device discovery (LAN)'
+    ufw allow in proto udp from "$net" port 1900 comment 'UPnP replies from the router (LAN)'
+    ufw allow in proto tcp from "$net" to any port 9757 comment 'WiVRn VR streaming (LAN)'
+    ufw allow in proto udp from "$net" to any port 9757 comment 'WiVRn VR streaming (LAN)'
+done
+ufw allow in proto udp from 0.0.0.0/32 port 68 to any port 67 comment 'Hotspot DHCP (devices without an address yet)'
+ufw allow in proto udp from 10.42.0.0/24 to any port 67 comment 'Hotspot DHCP'
+ufw allow in proto udp from 10.42.0.0/24 to any port 53 comment 'Hotspot DNS'
+ufw allow in proto tcp from 10.42.0.0/24 to any port 53 comment 'Hotspot DNS'
+ufw route allow from 10.42.0.0/24 comment 'Hotspot clients to the internet'
+
+sed -i 's/^ENABLED=.*/ENABLED=yes/' /etc/ufw/ufw.conf
+grep -q '^ENABLED=yes' /etc/ufw/ufw.conf
+grep -q '27031:27036' /etc/ufw/user.rules
+grep -q '10.42.0.0/24' /etc/ufw/user.rules
+grep -q -- '--dport 67 -s 0.0.0.0' /etc/ufw/user.rules
+
+# Build settings
+/usr/local/lib/niix-system/image-settings
+
+# Clean up
+rm -f /var/lib/pacman/sync/*.sig
+
+rm -f /etc/resolv.conf.pacnew
+
+# What this ISO installs
+pacman -Qq >/usr/local/share/niix/iso-packages
+
+mkdir -p /var/lib/niix
+date -u +%Y-%m-%dT%H:%M:%SZ >/var/lib/niix/image-customized
+rm -f /etc/pacman.d/hooks/zz-niix-customize.hook
+rm -rf /usr/local/lib/niix-build
+say "image finished"

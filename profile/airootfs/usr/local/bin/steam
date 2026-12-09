@@ -1,0 +1,53 @@
+#!/bin/bash
+
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/niix"
+LEVEL_FILE="$STATE_DIR/steam-gpu-level"
+level=0 since=0
+read -r level since <"$LEVEL_FILE" 2>/dev/null
+[[ "$level" =~ ^[0-2]$ && "$since" =~ ^[0-9]+$ ]] || level=0 since=0
+if ((level > 0 && $EPOCHSECONDS - since > 14 * 86400)); then
+    level=$((level - 1))
+    mkdir -p "$STATE_DIR" && echo "$level $EPOCHSECONDS" >"$LEVEL_FILE"
+fi
+STEAM=(/usr/local/bin/niix-gpu run /usr/local/lib/niix-system/steam-env "$level" /usr/bin/steam)
+
+# Background guard
+setsid /usr/local/lib/niix-system/niix-steam-guard "$level" "$@" >/dev/null 2>&1 </dev/null &
+
+AUTOSTART="${XDG_CONFIG_HOME:-$HOME/.config}/autostart/steam.desktop"
+if [ -f "$AUTOSTART" ] && grep '^Exec=/usr/bin/steam' "$AUTOSTART" >/dev/null 2>&1; then
+    sed -i 's|^Exec=/usr/bin/steam|Exec=/usr/local/bin/steam|' "$AUTOSTART" 2>/dev/null
+fi
+READY="$STATE_DIR/steam-ready"
+
+TIP="Steam Play is on for every game, with Proton-CachyOS (GE-Proton is there too: right-click a game -> Properties -> Compatibility). To have Steam start with your login, turn on Settings -> Interface -> \"Run Steam when my computer starts\"."
+
+# Steam set up for playing
+if ! pgrep -u "$EUID" -x steam >/dev/null; then
+    /usr/local/lib/niix-system/steam-defaults
+fi
+
+# Silent starts
+for arg in "$@"; do
+    [ "$arg" = -silent ] && exec "${STEAM[@]}" "$@"
+done
+if [ -e "$READY" ] || ! command -v notify-send >/dev/null 2>&1; then
+    exec "${STEAM[@]}" "$@"
+fi
+
+mkdir -p "$STATE_DIR" && touch "$READY"
+notify-send -a Steam -i steam "Setting up Steam" \
+    "The first start downloads Steam itself (about 400 MB) - this takes a few minutes." 2>/dev/null
+
+(
+    for _ in $(seq 360); do
+        sleep 5
+        if pgrep -u "$EUID" -x steamwebhelper >/dev/null; then
+            notify-send -a Steam -i steam "Steam is ready" "$TIP" 2>/dev/null
+            exit 0
+        fi
+    done
+) >/dev/null 2>&1 &
+disown
+
+exec "${STEAM[@]}" "$@"

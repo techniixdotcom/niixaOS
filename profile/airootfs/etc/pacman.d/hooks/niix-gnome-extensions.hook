@@ -1,0 +1,11 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = gnome-shell
+
+[Action]
+Description = Fetching niixaOS's GNOME extensions for the new GNOME...
+When = PostTransaction
+Depends = python
+Exec = /bin/sh -c '/usr/local/lib/niix-system/gnome-extensions update --quiet || true'

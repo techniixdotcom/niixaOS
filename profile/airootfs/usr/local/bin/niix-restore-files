@@ -1,0 +1,39 @@
+#!/bin/bash
+
+set -uo pipefail
+SNAPS=/home/.snapshots
+
+list() {
+    local d n when
+    for d in "$SNAPS"/*/; do
+        n=${d%/}
+        n=${n##*/}
+        [[ "$n" =~ ^[0-9]+$ ]] && [ -d "$d/snapshot/${HOME#/home/}" ] || continue
+        when=$(sed -n 's:.*<date>\(.*\)</date>.*:\1:p' "$d/info.xml" 2>/dev/null | head -1)
+        [ -n "$when" ] && when=$(date -d "$when UTC" '+%a %-d %b %Y, %H:%M' 2>/dev/null)
+        [ -n "$when" ] || when=$(stat -c %y "$d/snapshot" | cut -d. -f1)
+        printf '%s\t%s\n' "$n" "$when"
+    done | sort -t$'\t' -k1,1nr
+}
+
+if [ "${1:-}" = --list ]; then
+    list
+    exit 0
+fi
+
+mapfile -t rows < <(list)
+if ((${#rows[@]} == 0)); then
+    msg="There are no snapshots of your home folder yet - the first one is made within an hour."
+    [ -d "$SNAPS" ] || msg="Home folder snapshots are not set up on this system."
+    niix-dialog --info --title="Restore files" --width=420 --text="$msg" 2>/dev/null || echo "$msg"
+    exit 0
+fi
+args=()
+for r in "${rows[@]}"; do args+=("${r%%$'\t'*}" "${r#*$'\t'}"); done
+pick=$(niix-dialog --list --title="Restore files" --width=460 --height=480 \
+    --text="Your home folder as it was at:" --column="#" --column="Time" --hide-column=1 \
+    --print-column=1 "${args[@]}" 2>/dev/null) || exit 0
+[[ "$pick" =~ ^[0-9]+$ ]] || exit 0
+nautilus --new-window "$SNAPS/$pick/snapshot/${HOME#/home/}" >/dev/null 2>&1 &
+notify-send -a niixaOS -i document-revert "Your home folder as it was then" \
+    "Copy what you need back into your home folder. (This copy is read-only.)" 2>/dev/null

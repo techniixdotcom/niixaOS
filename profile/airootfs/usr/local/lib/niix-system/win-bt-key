@@ -1,0 +1,88 @@
+#!/usr/bin/python3 -I
+import logging
+import os
+import re
+import shutil
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "vendor"))
+logging.disable(logging.CRITICAL)
+
+try:
+    from regipy.recovery import apply_transaction_logs
+    from regipy.registry import RegistryHive
+except ImportError:
+    sys.exit(3)
+
+MAC = re.compile(r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
+
+
+def logs_of(hive):
+    folder, name = os.path.split(hive)
+    found = {}
+    for entry in os.listdir(folder or "."):
+        low = entry.lower()
+        for n in (1, 2):
+            if low == f"{name.lower()}.log{n}" and os.path.getsize(os.path.join(folder, entry)) > 512:
+                found[n] = os.path.join(folder, entry)
+    return [found[n] for n in (1, 2) if n in found]
+
+
+def current_hive(hive, work):
+    copy = os.path.join(work, "SYSTEM")
+    shutil.copyfile(hive, copy)
+    logs = []
+    for i, log in enumerate(logs_of(hive), 1):
+        logs.append(os.path.join(work, f"SYSTEM.LOG{i}"))
+        shutil.copyfile(log, logs[-1])
+    if logs:
+        try:
+            restored, _pages = apply_transaction_logs(
+                copy, logs[0], logs[1] if len(logs) > 1 else None, os.path.join(work, "SYSTEM.restored")
+            )
+            return restored
+        except Exception:
+            pass
+    return copy
+
+
+def key(hive_path, adapter, device):
+    hive = RegistryHive(hive_path)
+    current = 1
+    try:
+        value = hive.get_key("\\Select").get_value("Current")
+        if isinstance(value, int) and 0 < value < 1000:
+            current = value
+    except Exception:
+        pass
+    path = (
+        f"\\ControlSet{current:03d}\\Services\\BTHPORT\\Parameters\\Keys\\{adapter.replace(':', '').lower()}"
+    )
+    try:
+        data = hive.get_key(path).get_value(device.replace(":", "").lower(), case_sensitive=False)
+    except Exception:
+        return None
+    if isinstance(data, (bytes, bytearray)) and len(data) == 16:
+        return data.hex().upper()
+    return None
+
+
+def main():
+    if len(sys.argv) != 4 or not MAC.match(sys.argv[2]) or not MAC.match(sys.argv[3]):
+        print("usage: win-bt-key HIVE ADAPTER DEVICE", file=sys.stderr)
+        return 2
+    with tempfile.TemporaryDirectory(prefix="niix-bt-") as work:
+        os.chmod(work, 0o700)
+        try:
+            found = key(current_hive(sys.argv[1], work), sys.argv[2], sys.argv[3])
+        except Exception:
+            found = None
+    if not found:
+        return 1
+    print(found)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

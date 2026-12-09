@@ -1,0 +1,37 @@
+#!/bin/bash
+
+set -uo pipefail
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/niix"
+uid=$(id -u)
+
+current() {
+    /usr/local/lib/niix-system/login-session
+}
+switch() {
+    systemctl start --no-block "niix-session-switch@$uid-$1.service" 2>/dev/null \
+        || pkexec /usr/local/lib/niix-system/session-switch "$uid-$1"
+}
+
+case "${1:-}" in
+    tv)
+        if [ "${2:-}" = --ask ] && command -v niix-dialog >/dev/null; then
+            niix-dialog --question --title="Steam TV mode" --width=480 --ok-label="Switch now" --cancel-label="Not now" \
+                --text="Steam opens full screen in Big Picture, made for a TV and a controller.\n\nOpen apps are closed now. From then on niixaOS starts this way, until you pick <b>Switch to Desktop</b> in Steam's power menu." \
+                2>/dev/null || exit 0
+        fi
+        switch tv
+        ;;
+    desktop) switch desktop ;;
+    status) case "$(current)" in niix-steam) echo "Steam TV mode" ;; *) echo "Desktop" ;; esac ;;
+    check)
+        if [ -e "$STATE/tv-mode-failed" ]; then
+            rm -f "$STATE/tv-mode-failed"
+            notify-send -a niixaOS -i dialog-warning "Steam TV mode did not start" \
+                "niixaOS went back to the desktop. What happened is in ~/.local/state/niix/tv-mode.log - 'Get help' collects it." 2>/dev/null
+        fi
+        ;;
+    *)
+        echo "usage: niix-session tv|desktop|status" >&2
+        exit 2
+        ;;
+esac

@@ -1,0 +1,14 @@
+[Unit]
+Description=niixaOS: Solaar (Logitech receivers and devices), only with one connected
+Documentation=file:///usr/local/lib/niix-system/hardware-apps
+PartOf=graphical-session.target
+After=graphical-session.target
+ConditionUser=!@system
+ConditionPathExists=/usr/bin/solaar
+
+[Service]
+ExecCondition=/usr/local/lib/niix-system/hardware-apps --has solaar
+ExecStart=/usr/bin/solaar --window=hide
+
+[Install]
+WantedBy=graphical-session.target

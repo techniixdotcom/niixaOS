@@ -1,0 +1,85 @@
+#!/bin/bash
+
+set -uo pipefail
+
+SRC=/usr/share/applications
+DST=/usr/local/share/applications
+MARK='X-niix-hidden=true'
+QUIET=false
+[[ "${1:-}" == --quiet ]] && QUIET=true
+
+# By file ID
+IDS=(org.gnome.Music bssh bvnc avahi-discover org.gnome.Snapshot org.corectrl.CoreCtrl
+    org.gnome.baobab lstopo org.gnome.Logs kvantummanager org.freedesktop.IBus.Setup ibus-setup
+    org.freedesktop.MalcontentControl assistant qdbusviewer linguist qv4l2 qvidcap designer
+    org.gnome.SystemMonitor org.gnome.Terminal org.gnome.Console org.gnome.Totem
+    org.gnome.Weather winetricks org.gnome.Tour
+    org.openrgb.OpenRGB OpenRGB openrgb nm-connection-editor
+    org.gnome.Yelp yelp
+)
+
+GNOME_APPS=(org.gnome.Extensions org.gnome.Shell.Extensions com.mattjakeman.ExtensionManager
+    gnome-system-monitor org.gnome.ColorProfileViewer org.gnome.Sysprof org.gnome.tweaks)
+
+# By what the menu shows
+by_entry() {
+    awk '
+        /^\[/ { main = ($0 == "[Desktop Entry]"); next }
+        !main { next }
+        /^Name(\[[^]]*\])?[ \t]*=/ {
+            v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t\r]+$/, "", v); v = tolower(v)
+            if (v == "help" || v == "get help") found = 1
+        }
+        /^Exec[ \t]*=/ {
+            v = $0; sub(/^[^=]*=[ \t]*/, "", v); split(v, w, /[ \t]+/)
+            n = w[1]; sub(/.*\//, "", n)
+            if (n == "yelp") found = 1
+        }
+        END { exit !found }
+    ' "$1"
+}
+
+wanted() {
+    local id
+    for id in "${IDS[@]}" "${GNOME_APPS[@]}"; do
+        [[ "$2" == "$id" ]] && return 0
+    done
+    by_entry "$1"
+}
+
+mkdir -p "$DST"
+declare -A hidden=()
+n=0
+for src in "$SRC"/*.desktop; do
+    [[ -f "$src" ]] || continue
+    id=${src##*/}
+    id=${id%.desktop}
+    wanted "$src" "$id" || continue
+    dst=$DST/$id.desktop
+
+    if [[ -e "$dst" ]] && ! grep -qxF "$MARK" "$dst" && ! grep -qx 'NoDisplay=true' "$dst"; then
+        continue
+    fi
+    tmp=$(mktemp "$DST/.$id.XXXXXX") || continue
+    edits=(-e '/^NoDisplay=/d' -e '/^Hidden=/d' -e '/^\[Desktop Entry\]/a NoDisplay=true')
+    if sed "${edits[@]}" -e "/^${MARK%%=*}=/d" \
+        -e "/^\\[Desktop Entry\\]/a $MARK" "$src" >"$tmp" \
+        && chmod 644 "$tmp"; then
+        if cmp -s "$tmp" "$dst"; then rm -f "$tmp"; else mv -f "$tmp" "$dst"; fi
+        hidden[$id]=1
+        n=$((n + 1))
+    else
+        rm -f "$tmp"
+    fi
+done
+
+for dst in "$DST"/*.desktop; do
+    [[ -f "$dst" ]] && grep -qxF "$MARK" "$dst" || continue
+    id=${dst##*/}
+    id=${id%.desktop}
+    [[ -n "${hidden[$id]:-}" ]] || rm -f "$dst"
+done
+
+update-desktop-database "$DST" 2>/dev/null || true
+$QUIET || echo "niix-settings: menu: $n apps hidden"
+exit 0

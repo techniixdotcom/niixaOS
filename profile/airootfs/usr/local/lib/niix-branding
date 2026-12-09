@@ -1,0 +1,11 @@
+#!/bin/sh
+
+set -e
+src=/usr/lib/os-release
+[ -r "$src" ] || exit 0
+sed -e 's/^NAME=.*/NAME="niixaOS"/' -e 's/^PRETTY_NAME=.*/PRETTY_NAME="niixaOS"/' -e '/^LOGO=/d' "$src" >/etc/os-release.tmp
+echo 'LOGO=niixarch-logo' >>/etc/os-release.tmp
+mv -f /etc/os-release.tmp /etc/os-release
+chmod 644 /etc/os-release
+printf '%s\n\n' 'niixaOS \r (\l)' >/etc/issue
+printf '\n  Welcome to niixaOS\n  Run '"'"'fastfetch'"'"' for system info.\n\n' >/etc/motd

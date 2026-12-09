@@ -1,0 +1,205 @@
+#!/bin/bash
+
+set -uo pipefail
+
+TAG=niix-device-drivers
+NOTICE=${NIIX_NOTICE:-/usr/local/lib/niix-system/notice}
+SYS=${NIIX_SYSFS:-/sys}
+BUILDER=niix-aur
+BUILD_HOME=/var/lib/niix/aur
+FAILED_DIR=${NIIX_STATE:-/var/lib/niix}/device-drivers-failed
+log() {
+    echo "$*"
+    logger -t "$TAG" "$*" 2>/dev/null || true
+}
+
+[ -e /etc/niix-live ] && exit 0
+
+DEVICES=(
+    "xbox-adapter|Xbox Wireless Adapter|045e:02e6 045e:02f9 045e:02fe 045e:091e|xone-dkms"
+    "logitech-wheel|Logitech racing wheel|046d:c24f 046d:c266 046d:c267 046d:c29b 046d:c299 046d:c29a 046d:c298|new-lg4ff-dkms-git oversteer?"
+    "thrustmaster-wheel|Thrustmaster racing wheel|044f:b66e 044f:b66f 044f:b65d 044f:b669 044f:b696 044f:b692 044f:b691|hid-tmff2-dkms-git/hid-tmff2-dkms oversteer?"
+    "fanatec|Fanatec wheel|0eb7:*|hid-fanatecff-dkms"
+    "razer|Razer device|1532:*|openrazer-daemon openrazer-driver-dkms polychromatic?"
+)
+
+connected_ids() {
+    local d
+    for d in "$SYS"/bus/usb/devices/*; do
+        [ -f "$d/idVendor" ] && echo "$(cat "$d/idVendor"):$(cat "$d/idProduct")"
+    done | sort -u
+}
+
+matches() {
+    local id want
+    for id in $(connected_ids); do
+        for want in $1; do
+            # shellcheck disable=SC2053
+            [[ "$id" == $want ]] && return 0
+        done
+    done
+    return 1
+}
+
+installed() { pacman -Q "$1" >/dev/null 2>&1; }
+
+in_repos() { pacman -Si "$1" >/dev/null 2>&1; }
+
+online() {
+    local _
+    [ -n "${NIIX_TEST:-}" ] && return 0
+    for _ in $(seq 60); do
+        curl -fsS --max-time 5 -o /dev/null https://aur.archlinux.org 2>/dev/null && return 0
+        sleep 2
+    done
+    return 1
+}
+
+ensure_builder() {
+    id "$BUILDER" >/dev/null 2>&1 \
+        || useradd --system --create-home --home-dir "$BUILD_HOME" --shell /usr/bin/nologin "$BUILDER" || return 1
+    mkdir -p /etc/sudoers.d
+    [ -f /etc/sudoers.d/niix-aur ] || {
+        echo "$BUILDER ALL=(root) NOPASSWD: /usr/bin/pacman" >/etc/sudoers.d/niix-aur
+        chmod 440 /etc/sudoers.d/niix-aur
+    }
+}
+
+install_one() {
+    local alt name
+    IFS=/ read -ra alt <<<"$1"
+    for name in "${alt[@]}"; do installed "$name" && return 0; done
+    for name in "${alt[@]}"; do
+        if in_repos "$name"; then
+            pacman -S --needed --noconfirm "$name" >/dev/null 2>&1 && return 0
+        fi
+    done
+    ensure_builder || return 1
+    for name in "${alt[@]}"; do
+        runuser -u "$BUILDER" -- env HOME="$BUILD_HOME" \
+            timeout 40m yay -S --needed --noconfirm --answerdiff None --answerclean All \
+            --removemake "$name" >/dev/null 2>&1 && installed "$name" && return 0
+    done
+    return 1
+}
+
+after_install() {
+    case "$1" in
+        razer)
+            getent group plugdev >/dev/null || groupadd -r plugdev
+            awk -F: '$3 >= 1000 && $3 < 60000 { print $1 }' /etc/passwd | while read -r u; do
+                usermod -aG plugdev "$u" 2>/dev/null
+            done
+            systemctl --global enable openrazer-daemon.service 2>/dev/null
+            ;;
+    esac
+    depmod -a 2>/dev/null
+    udevadm control --reload 2>/dev/null
+    udevadm trigger --action=add --subsystem-match=usb --subsystem-match=hid 2>/dev/null
+}
+
+scan() {
+    local entry key label ids pkgs pkg missing optional failed did=1
+    while ((did)); do
+        did=0
+        for entry in "${DEVICES[@]}"; do
+            IFS='|' read -r key label ids pkgs <<<"$entry"
+            matches "$ids" || continue
+            missing=()
+            for pkg in $pkgs; do
+                local base=${pkg%\?} alt a have=false
+                IFS=/ read -ra alt <<<"$base"
+                for a in "${alt[@]}"; do installed "$a" && have=true; done
+                $have || missing+=("$pkg")
+            done
+
+            local need=false
+            for pkg in "${missing[@]}"; do [[ "$pkg" == *'?' ]] || need=true; done
+            $need || continue
+
+            if [ -n "$(find "$FAILED_DIR/$key" -mmin -1440 2>/dev/null)" ]; then continue; fi
+
+            log "$label found - installing ${missing[*]}"
+            "$NOTICE" add "device-$key" "Setting up your $label" \
+                "niixaOS is installing its driver. This takes a few minutes; you'll get a message when it's ready." normal
+            if ! online; then
+                log "$label: no internet - trying again when it is plugged in next time"
+                "$NOTICE" add "device-$key" "Your $label needs the internet once" \
+                    "Connect to the internet and plug it in again - niixaOS then installs its driver." normal
+                continue
+            fi
+            failed=""
+            for pkg in "${missing[@]}"; do
+                optional=false
+                [[ "$pkg" == *'?' ]] && optional=true
+                if ! install_one "${pkg%\?}"; then
+                    if $optional; then log "$label: optional ${pkg%\?} not installed"; else failed="$failed ${pkg%\?}"; fi
+                fi
+            done
+            if [ -n "$failed" ]; then
+                mkdir -p "$FAILED_DIR" && touch "$FAILED_DIR/$key"
+                log "$label: could not install$failed"
+                "$NOTICE" add "device-$key" "Your $label couldn't be set up" \
+                    "niixaOS couldn't install its driver right now and tries again tomorrow. It may still work with the basic driver." normal
+            else
+                rm -f "$FAILED_DIR/$key"
+                after_install "$key"
+                did=1
+                log "$label: ready"
+                local extra=""
+                [ "$key" = razer ] && extra=" Log out and back in once for its lighting and settings."
+                "$NOTICE" add "device-$key" "Your $label is ready" \
+                    "Its driver is installed - unplug it and plug it in again if it doesn't respond yet.$extra" normal
+            fi
+        done
+    done
+}
+
+case "${1:-scan}" in
+    scan)
+        exec 9>"${NIIX_LOCK:-/run/niix-device-drivers.lock}"
+        flock 9
+        scan
+        ;;
+    check-names)
+
+        bad=0
+        for entry in "${DEVICES[@]}"; do
+            IFS='|' read -r key label ids pkgs <<<"$entry"
+            for pkg in $pkgs; do
+                found=""
+                IFS=/ read -ra alt <<<"${pkg%\?}"
+                for name in "${alt[@]}"; do
+                    if in_repos "$name"; then
+                        found="$name (repositories)"
+                        break
+                    fi
+                    if [ -n "$(timeout 60 git ls-remote "https://aur.archlinux.org/$name.git" HEAD 2>/dev/null)" ]; then
+                        found="$name (AUR)"
+                        break
+                    fi
+                done
+                if [ -n "$found" ]; then
+                    echo "ok       $label: $found"
+                elif [[ "$pkg" == *'?' ]]; then
+                    echo "missing  $label: ${pkg%\?} (optional)"
+                else
+                    echo "MISSING  $label: ${pkg%\?}"
+                    bad=1
+                fi
+            done
+        done
+        exit "$bad"
+        ;;
+    list)
+        for entry in "${DEVICES[@]}"; do
+            IFS='|' read -r key label ids pkgs <<<"$entry"
+            printf '%-26s %s\n' "$label" "$(matches "$ids" && echo "connected" || echo "-")"
+        done
+        ;;
+    *)
+        echo "usage: device-drivers [scan|list|check-names]" >&2
+        exit 2
+        ;;
+esac
+exit 0

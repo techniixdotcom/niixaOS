@@ -1,0 +1,524 @@
+#!/usr/bin/python3 -I
+import importlib.machinery
+import importlib.util
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+THEMES = os.environ.get("NIIX_ICON_THEMES", "/usr/share/icons")
+NIIX = os.path.join(THEMES, "NiiX")
+GAPS_SVG = os.path.join(NIIX, "scalable", "gaps")
+GAPS_PNG = os.path.join(NIIX, "48x48", "gaps")
+LINES = os.environ.get("NIIX_LINE_ICONS", "/usr/local/share/niix/line-icons")
+QUIET = "--quiet" in sys.argv
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.+@-]*$")
+SKIP_CONTEXTS = {"apps", "applications", "cursors", "animations", "ui", "legacy", "intl", "stock"}
+
+KINDS = [
+    (
+        r"zip|tar|rar|7z|compress|archive|gzip|bzip|xz|zstd|lzma|cpio|cab|package|\.deb|rpm|java-archive",
+        "file-zip",
+    ),
+    (r"cd-image|iso9660|disk-image|diskimage", "disc"),
+    (r"^image-", "photo"),
+    (r"^audio-", "music"),
+    (r"^video-", "movie"),
+    (r"pdf|epub|ebook|comicbook|djvu|\.cb[zr]", "book"),
+    (r"spreadsheet|excel|csv|sheet", "table"),
+    (r"presentation|powerpoint", "presentation"),
+    (r"drawing|graphics", "brush"),
+    (r"calendar", "calendar"),
+    (r"address|vcard|contact", "contacts"),
+    (r"font", "fonts"),
+    (r"shellscript|perl|ruby", "terminal-2"),
+    (r"^text-x-|html|css|javascript|json|xml|yaml|php|sql|python|source|patch|diff", "code"),
+    (r"sqlite|database", "database"),
+    (r"certificate|pgp|pkcs|x509|key", "key"),
+    (r"executable|desktop|appimage|msdownload|msi|portable|flatpak|ms-dos", "app-window"),
+    (r"sharedlib|firmware|object|appliance|module", "box"),
+    (r"^text-|document|word|rtf|opendocument|office", "file-text"),
+]
+
+
+def say(msg):
+    if not QUIET:
+        print("icon-gaps: " + msg)
+
+
+def load_iconify():
+    path = "/usr/local/bin/niix-iconify"
+    loader = importlib.machinery.SourceFileLoader("niix_iconify", path)
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    sys.dont_write_bytecode = True
+    loader.exec_module(mod)
+    return mod
+
+
+def contexts(theme_dir):
+    out = {}
+    index = os.path.join(theme_dir, "index.theme")
+    section = None
+    try:
+        with open(index, encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                line = line.strip()
+                if line.startswith("[") and line.endswith("]"):
+                    section = line[1:-1]
+                elif section and line.startswith("Context="):
+                    out[section] = line[8:].strip().lower()
+    except OSError:
+        pass
+    return out
+
+
+def niix_names():
+    names = set()
+    for root, _dirs, files in os.walk(NIIX, followlinks=False):
+        if root.startswith(GAPS_SVG) or root.startswith(GAPS_PNG):
+            continue
+        for f in files:
+            base, ext = os.path.splitext(f)
+            if ext in (".svg", ".png"):
+                names.add(base)
+    return names
+
+
+def candidates():
+    found = {}
+    for theme in sorted(os.listdir(THEMES)):
+        tdir = os.path.join(THEMES, theme)
+        if theme.startswith("NiiX") or not os.path.isdir(tdir) or os.path.islink(tdir):
+            continue
+        ctx_of = contexts(tdir)
+        for root, _dirs, files in os.walk(tdir):
+            rel = os.path.relpath(root, tdir)
+            ctx = ctx_of.get(rel) or os.path.basename(root).lower()
+            if ctx in SKIP_CONTEXTS:
+                continue
+            m = re.search(r"(\d+)x\d+", rel)
+            size = int(m.group(1)) if m else (512 if "scalable" in rel or "symbolic" in rel else 0)
+            for f in files:
+                base, ext = os.path.splitext(f)
+                if ext not in (".svg", ".png") or not NAME_RE.match(base):
+                    continue
+                e = found.setdefault(base, {"ctx": ctx, "svg": [], "png": []})
+                if ext == ".svg":
+                    e["svg"].append(os.path.join(root, f))
+                else:
+                    e["png"].append((size, os.path.join(root, f)))
+    return found
+
+
+COLOUR = re.compile(
+    r'((?:fill|stroke|stop-color|color|flood-color|lighting-color)\s*[:=]\s*["\']?)'
+    r"(#[0-9A-Fa-f]{3,8}|rgba?\([^)]*\)|[a-zA-Z]+)"
+)
+
+
+def whiten_svg(text):
+    def swap(m):
+        value = m.group(2)
+        if value.lower() in ("none", "transparent", "inherit", "currentcolor", "url"):
+            return m.group(0)
+        return m.group(1) + "#ffffff"
+
+    text = COLOUR.sub(swap, text)
+    m = re.search(r"<svg\b[^>]*>", text)
+    if m and not re.search(r"\sfill\s*=", m.group(0)):
+        text = text[: m.start()] + '<svg fill="#ffffff"' + text[m.start() + 4 :]
+    return text
+
+
+def whiten_png(src, dst):
+    try:
+        import gi
+
+        gi.require_version("GdkPixbuf", "2.0")
+        from gi.repository import GdkPixbuf, GLib
+    except (ImportError, ValueError):
+        return False
+    try:
+        pb = GdkPixbuf.Pixbuf.new_from_file(src)
+        if not pb.get_has_alpha():
+            return False
+        pixels = bytearray(pb.get_pixels())
+        stride, n = pb.get_rowstride(), pb.get_n_channels()
+        for y in range(pb.get_height()):
+            row = y * stride
+            for x in range(pb.get_width()):
+                i = row + x * n
+                pixels[i] = pixels[i + 1] = pixels[i + 2] = 255
+        out = GdkPixbuf.Pixbuf.new_from_bytes(
+            GLib.Bytes.new(bytes(pixels)),
+            GdkPixbuf.Colorspace.RGB,
+            True,
+            8,
+            pb.get_width(),
+            pb.get_height(),
+            stride,
+        )
+        out.savev(dst, "png", [], [])
+        return True
+    except Exception:  # noqa: BLE001 - one odd file must not stop the rest
+        return False
+
+
+# Words in icon names
+WORDS = {
+    "add": "plus",
+    "new": "plus",
+    "plus": "plus",
+    "remove": "minus",
+    "minus": "minus",
+    "delete": "trash",
+    "trash": "trash",
+    "erase": "eraser",
+    "clear": "eraser",
+    "close": "x",
+    "cancel": "x",
+    "quit": "logout",
+    "exit": "logout",
+    "logout": "logout",
+    "ok": "check",
+    "apply": "check",
+    "check": "check",
+    "done": "check",
+    "accept": "check",
+    "open": "folder-open",
+    "folder": "folder",
+    "directory": "folder",
+    "save": "device-floppy",
+    "floppy": "device-floppy",
+    "eject": "player-eject",
+    "unmount": "player-eject",
+    "mount": "server",
+    "play": "player-play",
+    "start": "player-play",
+    "running": "player-play",
+    "run": "player-play",
+    "pause": "player-pause",
+    "stop": "player-stop",
+    "record": "player-record",
+    "next": "player-skip-forward",
+    "previous": "player-skip-back",
+    "prev": "player-skip-back",
+    "forward": "arrow-right",
+    "back": "arrow-left",
+    "up": "arrow-up",
+    "down": "arrow-down",
+    "left": "arrow-left",
+    "right": "arrow-right",
+    "refresh": "refresh",
+    "reload": "refresh",
+    "sync": "refresh",
+    "update": "refresh",
+    "undo": "arrow-back-up",
+    "redo": "arrow-forward-up",
+    "copy": "copy",
+    "cut": "cut",
+    "paste": "clipboard",
+    "edit": "edit",
+    "rename": "forms",
+    "find": "search",
+    "search": "search",
+    "zoom": "zoom-in",
+    "print": "printer",
+    "printer": "printer",
+    "settings": "settings",
+    "preferences": "settings",
+    "configure": "settings",
+    "config": "settings",
+    "properties": "info-circle",
+    "info": "info-circle",
+    "about": "info-circle",
+    "help": "help",
+    "warning": "alert-triangle",
+    "error": "alert-circle",
+    "important": "alert-circle",
+    "user": "user",
+    "account": "user",
+    "users": "users",
+    "people": "users",
+    "contact": "user",
+    "lock": "lock",
+    "locked": "lock",
+    "unlock": "lock-open",
+    "key": "key",
+    "password": "key",
+    "home": "home",
+    "computer": "device-desktop",
+    "desktop": "device-desktop",
+    "laptop": "device-laptop",
+    "phone": "device-mobile",
+    "mobile": "device-mobile",
+    "tablet": "device-tablet",
+    "network": "network",
+    "wired": "network",
+    "wifi": "wifi",
+    "wireless": "wifi",
+    "bluetooth": "bluetooth",
+    "battery": "battery",
+    "power": "power",
+    "shutdown": "power",
+    "reboot": "refresh",
+    "restart": "refresh",
+    "volume": "volume",
+    "audio": "volume",
+    "sound": "volume",
+    "speaker": "volume",
+    "mute": "volume-off",
+    "muted": "volume-off",
+    "microphone": "microphone",
+    "mic": "microphone",
+    "headset": "headset",
+    "headphones": "headphones",
+    "camera": "camera",
+    "webcam": "camera",
+    "video": "video",
+    "image": "photo",
+    "picture": "photo",
+    "photo": "photo",
+    "music": "music",
+    "movie": "movie",
+    "mail": "mail",
+    "email": "mail",
+    "message": "message",
+    "chat": "message",
+    "notification": "bell",
+    "bell": "bell",
+    "calendar": "calendar",
+    "clock": "clock",
+    "time": "clock",
+    "alarm": "alarm",
+    "download": "download",
+    "upload": "upload",
+    "share": "share",
+    "link": "link",
+    "attach": "paperclip",
+    "bookmark": "bookmark",
+    "star": "star",
+    "favorite": "star",
+    "heart": "heart",
+    "tag": "tag",
+    "list": "list",
+    "grid": "layout-grid",
+    "view": "eye",
+    "show": "eye",
+    "hide": "eye-off",
+    "hidden": "eye-off",
+    "visible": "eye",
+    "filter": "filter",
+    "sort": "sort-ascending",
+    "fullscreen": "maximize",
+    "maximize": "maximize",
+    "minimize": "minimize",
+    "restore": "minimize",
+    "window": "app-window",
+    "tab": "square-plus",
+    "terminal": "terminal-2",
+    "console": "terminal-2",
+    "executable": "app-window",
+    "application": "app-window",
+    "app": "app-window",
+    "package": "package",
+    "archive": "file-zip",
+    "zip": "file-zip",
+    "compress": "file-zip",
+    "extract": "package-export",
+    "file": "file",
+    "document": "file-text",
+    "text": "file-text",
+    "disk": "server",
+    "drive": "server",
+    "harddisk": "server",
+    "usb": "usb",
+    "cd": "disc",
+    "dvd": "disc",
+    "optical": "disc",
+    "game": "device-gamepad-2",
+    "games": "device-gamepad-2",
+    "gamepad": "device-gamepad-2",
+    "controller": "device-gamepad-2",
+    "joystick": "device-gamepad-2",
+    "keyboard": "keyboard",
+    "mouse": "mouse",
+    "touchpad": "hand-finger",
+    "display": "device-desktop",
+    "monitor": "device-desktop",
+    "screen": "device-desktop",
+    "brightness": "sun",
+    "night": "moon",
+    "sleep": "moon",
+    "suspend": "moon",
+    "weather": "cloud",
+    "cloud": "cloud",
+    "globe": "world",
+    "web": "world",
+    "internet": "world",
+    "browser": "world",
+    "location": "map-pin",
+    "map": "map",
+    "shield": "shield",
+    "security": "shield",
+    "bug": "bug",
+    "code": "code",
+    "tools": "tool",
+    "tool": "tool",
+    "wrench": "tool",
+    "cpu": "cpu",
+    "memory": "cpu",
+    "chart": "chart-bar",
+    "statistics": "chart-bar",
+    "history": "history",
+    "recent": "clock",
+    "trash-full": "trash",
+    "pin": "pin",
+    "flag": "flag",
+    "sun": "sun",
+    "moon": "moon",
+}
+DROP = {
+    "symbolic",
+    "rtl",
+    "ltr",
+    "gtk",
+    "stock",
+    "gnome",
+    "xfce",
+    "xfce4",
+    "kde",
+    "qt",
+    "x",
+    "mime",
+    "icon",
+    "symbol",
+    "small",
+    "large",
+    "big",
+    "16",
+    "22",
+    "24",
+    "32",
+    "48",
+    "64",
+    "mono",
+    "light",
+    "dark",
+}
+
+
+def line_drawings():
+    out = {}
+    try:
+        with open(os.path.join(LINES, "map.txt"), encoding="utf-8") as fh:
+            for line in fh:
+                parts = line.split()
+                if len(parts) == 2 and not line.startswith("#"):
+                    out[parts[0]] = parts[1]
+    except OSError:
+        pass
+    return out
+
+
+def drawing_for(name, known):
+    base = re.sub(r"(-symbolic)?(-rtl|-ltr)?(-symbolic)?$", "", name)
+    base = re.sub(r"^(gtk|stock|xfce4?|gnome|kde)[-_]", "", base)
+    if base in known:
+        return known[base]
+    words = [w for w in re.split(r"[-_.+@]+", base.lower()) if w and w not in DROP and not w.isdigit()]
+    for w in reversed(words):
+        if w in WORDS:
+            return WORDS[w]
+    return None
+
+
+def kind_of(name):
+    n = name.lower()
+    for pattern, glyph in KINDS:
+        if re.search(pattern, n):
+            return glyph
+    return "file-text"
+
+
+def main():
+    if not os.path.isfile(os.path.join(NIIX, "index.theme")):
+        say("no NiiX icon theme here")
+        return 0
+    shutil.rmtree(GAPS_SVG, ignore_errors=True)
+    shutil.rmtree(GAPS_PNG, ignore_errors=True)
+    os.makedirs(GAPS_SVG, mode=0o755)
+    os.makedirs(GAPS_PNG, mode=0o755)
+    have = niix_names()
+    found = candidates()
+    iconify = None
+    known = line_drawings()
+    filled = []
+    for name in sorted(found):
+        if name in have:
+            continue
+        e = found[name]
+        if e["ctx"] in ("mimetypes", "mimes", "mime") and not name.endswith("-symbolic"):
+            if iconify is None:
+                iconify = load_iconify()
+            with open(os.path.join(GAPS_SVG, name + ".svg"), "w", encoding="utf-8") as fh:
+                fh.write(iconify.tile(kind_of(name), auto=False))
+            filled.append(name)
+            continue
+        svgs = sorted(e["svg"], key=lambda p: ("symbolic" not in p, p))
+        sym = found.get(name + "-symbolic")
+        if sym and sym["svg"] and not any("symbolic" in p for p in svgs):
+            svgs = sym["svg"] + svgs
+        single = bool(svgs) and ("symbolic" in svgs[0] or name.endswith("-symbolic"))
+        done = False
+        base = re.sub(r"(-symbolic)?(-rtl|-ltr)?(-symbolic)?$", "", name)
+        if not single or base in known:
+            drawing = known.get(base) or drawing_for(name, known)
+            src = os.path.join(LINES, "tabler", (drawing or "") + ".svg")
+            if drawing and os.path.isfile(src):
+                shutil.copyfile(src, os.path.join(GAPS_SVG, name + ".svg"))
+                filled.append(name)
+                continue
+        for src in svgs:
+            try:
+                with open(src, encoding="utf-8", errors="ignore") as fh:
+                    text = fh.read()
+            except OSError:
+                continue
+            if "<svg" not in text:
+                continue
+            with open(os.path.join(GAPS_SVG, name + ".svg"), "w", encoding="utf-8") as fh:
+                fh.write(whiten_svg(text))
+            done = True
+            break
+        if not done and e["png"]:
+            small = [p for p in e["png"] if 0 < p[0] <= 96]
+            src = (max(small) if small else min(e["png"]))[1]
+            done = whiten_png(src, os.path.join(GAPS_PNG, name + ".png"))
+        if done:
+            filled.append(name)
+    for root, _dirs, files in os.walk(os.path.dirname(GAPS_PNG)):
+        os.chmod(root, 0o755)
+        for f in files:
+            os.chmod(os.path.join(root, f), 0o644)
+    for root, _dirs, files in os.walk(GAPS_SVG):
+        for f in files:
+            os.chmod(os.path.join(root, f), 0o644)
+    for theme in ("NiiX", "NiiX-Light"):
+        if os.path.isdir(os.path.join(THEMES, theme)):
+            subprocess.run(
+                ["gtk-update-icon-cache", "-f", "-q", os.path.join(THEMES, theme)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+    say(
+        "%d icons other themes had and NiiX didn't, now in NiiX's look%s"
+        % (len(filled), (": " + " ".join(filled[:400])) if filled else "")
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

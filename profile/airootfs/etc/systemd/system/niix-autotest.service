@@ -1,0 +1,13 @@
+[Unit]
+Description=niixaOS automatic install test
+ConditionKernelCommandLine=niix.autotest
+After=multi-user.target niix-live-setup.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/niix/autotest
+StandardOutput=journal+console
+
+[Install]
+WantedBy=multi-user.target

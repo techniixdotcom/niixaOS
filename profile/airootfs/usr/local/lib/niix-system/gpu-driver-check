@@ -1,0 +1,132 @@
+#!/bin/bash
+
+set -uo pipefail
+
+nmcli() { LC_ALL=C command nmcli "$@"; }
+
+TAG=niix-gpu-driver-check
+NOTICE=${NIIX_NOTICE:-/usr/local/lib/niix-system/notice}
+SYS=${NIIX_SYSFS:-/sys}
+STATE=${NIIX_STATE:-/var/lib/niix}/gpu-driver
+log() {
+    echo "$*"
+    logger -t "$TAG" "$*" 2>/dev/null || true
+}
+
+[ -e /etc/niix-live ] && exit 0
+[ "$(cat /etc/niix/install-mode 2>/dev/null)" = portable ] && exit 0
+grep -qi portable /etc/mkinitcpio.conf.d/00-niix.conf 2>/dev/null && exit 0
+command -v chwd >/dev/null 2>&1 || exit 0
+
+cards() {
+    local dev cls drv id
+    for dev in "$SYS"/bus/pci/devices/*; do
+        [ "$(cat "$dev/vendor" 2>/dev/null)" = 0x10de ] || continue
+        cls=$(cat "$dev/class" 2>/dev/null)
+        case "$cls" in 0x0300* | 0x0302* | 0x0380*) cls=${cls:2:4} ;; *) continue ;; esac
+        drv=$(basename "$(readlink "$dev/driver" 2>/dev/null)" 2>/dev/null)
+        [ "$drv" = nvidia ] && continue
+        id="10de:$(cat "$dev/device" 2>/dev/null | sed 's/^0x//')"
+        echo "$(basename "$dev") $cls $id"
+    done
+}
+
+nvidia_installed() {
+    pacman -Q nvidia-utils >/dev/null 2>&1 || pacman -Qq 2>/dev/null | grep -E '^nvidia-[0-9]+xx-utils$' >/dev/null
+}
+
+online() {
+    local _
+    for _ in $(seq 60); do
+        [ "$(nmcli -t networking connectivity 2>/dev/null)" = full ] && return 0
+        sleep 2
+    done
+    return 1
+}
+
+wait_for_pacman() {
+    local _
+    for _ in $(seq 180); do
+        [ -e /var/lib/pacman/db.lck ] || return 0
+        sleep 10
+    done
+    return 1
+}
+
+BOOT_ID=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo unknown)
+mapfile -t todo < <(cards)
+((${#todo[@]})) || exit 0
+mkdir -p "$STATE"
+
+pending=() classes=()
+for card in "${todo[@]}"; do
+    read -r slot cls id <<<"$card"
+    if [ -e "$STATE/$id" ]; then
+
+        read -r what boot <"$STATE/$id"
+        if [ "$what" = installed ] && [ "$boot" != "$BOOT_ID" ]; then
+            log "$slot ($id): NVIDIA's driver is installed but does not run this card - left on the basic driver"
+            "$NOTICE" add gpu-driver "Your NVIDIA card runs on the basic driver" \
+                "niixaOS installed NVIDIA's driver, but it doesn't take this card. Games will be slower; a niixaOS update may bring a fix." normal
+            echo failed >"$STATE/$id"
+        fi
+        continue
+    fi
+    pending+=("$id")
+    [[ " ${classes[*]} " == *" $cls "* ]] || classes+=("$cls")
+done
+((${#pending[@]})) || exit 0
+
+log "NVIDIA card without NVIDIA's driver: ${pending[*]} - installing"
+"$NOTICE" add gpu-driver "Installing the driver for your graphics card" \
+    "niixaOS found an NVIDIA card and is installing NVIDIA's driver. This takes a few minutes; you'll get a message when it's ready." normal
+if ! online; then
+    log "no internet - trying again at the next start"
+    "$NOTICE" add gpu-driver "Your graphics card needs the internet once" \
+        "Connect to the internet and restart - niixaOS then installs NVIDIA's driver for your card." normal
+    exit 0
+fi
+wait_for_pacman || {
+    log "another package operation is still running - next start"
+    exit 0
+}
+
+# niixaOS unlock screen
+if [ -f /etc/mkinitcpio.conf.d/10-niix-unlock.conf ]; then
+    rm -f /etc/mkinitcpio.conf.d/10-niix-unlock.conf
+    for conf in /boot/EFI/limine/limine.conf /boot/EFI/BOOT/limine.conf; do
+        [ -f "$conf" ] && sed -i -E '/^[[:space:]]*cmdline:/ s/ splash vt\.global_cursor_default=0 rd\.udev\.log_level=3/ plymouth.enable=0/' "$conf"
+    done
+    [ -f /etc/niix/secureboot ] && /usr/local/bin/niix-secureboot sign >/dev/null 2>&1
+    log "NVIDIA: the disk password is asked as text from now on"
+fi
+
+for cls in "${classes[@]}"; do
+    chwd -a "$cls" || {
+        sleep 3
+        chwd -f -a "$cls"
+    } || log "chwd reported problems for class $cls"
+done
+
+if ! nvidia_installed; then
+    log "NVIDIA's driver could not be installed - trying again at the next start"
+    "$NOTICE" add gpu-driver "The graphics driver couldn't be installed yet" \
+        "Your NVIDIA card runs on the basic driver for now. niixaOS tries again at the next start." normal
+    exit 0
+fi
+
+pacman -S --needed --noconfirm nvidia-prime >/dev/null 2>&1 || true
+rm -f /etc/modprobe.d/{no-nvidia,niix-disable-nvidia,nouveau-blacklist}.conf
+systemctl enable nvidia-suspend.service nvidia-hibernate.service nvidia-resume.service >/dev/null 2>&1 || true
+GAMING=/etc/profile.d/niixarch-gaming.sh
+grep -q PROTON_ENABLE_NVAPI "$GAMING" 2>/dev/null || cat >>"$GAMING" <<'NVEOF'
+export __GL_THREADED_OPTIMIZATIONS=1
+export PROTON_ENABLE_NVAPI=1
+export PROTON_HIDE_NVIDIA_GPU=0
+NVEOF
+
+for id in "${pending[@]}"; do echo "installed $BOOT_ID" >"$STATE/$id"; done
+log "NVIDIA's driver is installed - it takes over after a restart"
+"$NOTICE" add gpu-driver "Restart to use your new graphics card" \
+    "NVIDIA's driver is installed. After a restart, games and the desktop run on your NVIDIA card." normal
+exit 0

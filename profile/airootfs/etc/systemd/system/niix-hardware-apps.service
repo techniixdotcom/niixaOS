@@ -1,0 +1,12 @@
+[Unit]
+Description=niixaOS: hardware tools (Solaar, Piper) in the menu only with their hardware
+Documentation=file:///usr/local/lib/niix-system/hardware-apps
+
+[Service]
+Type=oneshot
+ExecStartPre=/usr/bin/sleep 2
+ExecStart=/usr/local/lib/niix-system/hardware-apps
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

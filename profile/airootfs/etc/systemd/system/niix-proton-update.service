@@ -1,0 +1,11 @@
+[Unit]
+Description=niixaOS: install the newest GE-Proton, remove old ones nobody uses
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/local/bin/niix-update-gate
+ExecStart=/usr/local/lib/niix-system/proton-update
+Nice=10
+IOSchedulingClass=idle
