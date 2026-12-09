@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Secure Boot
-Comment=Turn on Secure Boot for Windows games that need it, with niixaOS still starting
-Exec=/usr/local/bin/niix-secureboot
-Icon=security-high
-Terminal=false
-Categories=System;Settings;
-Keywords=secure;boot;uefi;anticheat;valorant;

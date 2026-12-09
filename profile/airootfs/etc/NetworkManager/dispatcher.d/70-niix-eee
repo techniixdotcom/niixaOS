@@ -1,9 +1,0 @@
-#!/bin/sh
-
-[ "$2" = up ] || exit 0
-case "$1" in en* | eth*) ;; *) exit 0 ;; esac
-[ -e "/sys/class/net/$1/wireless" ] && exit 0
-command -v ethtool >/dev/null || exit 0
-ethtool --show-eee "$1" 2>/dev/null | grep -q 'EEE status: enabled' || exit 0
-ethtool --set-eee "$1" eee off 2>/dev/null
-exit 0

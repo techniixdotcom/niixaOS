@@ -1,1 +1,0 @@
-ACTION=="add", SUBSYSTEM=="block", ENV{DEVTYPE}=="partition", ENV{ID_FS_TYPE}=="ntfs|exfat|vfat|ext2|ext3|ext4|btrfs|xfs|f2fs", TAG+="systemd", ENV{SYSTEMD_WANTS}+="niix-ntfs-mount.service"

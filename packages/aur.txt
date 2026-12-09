@@ -1,8 +1,0 @@
-game-devices-udev
-xpadneo-dkms
-dxvk-bin
-wivrn-server=wivrn-server,lib32-wivrn-server,wivrn-dashboard
-xrizer=xrizer,xrizer-common,lib32-xrizer
-bibata-cursor-theme-bin
-?blesh-git
-helium-browser-bin

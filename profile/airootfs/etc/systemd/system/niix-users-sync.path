@@ -1,9 +1,0 @@
-[Unit]
-Description=niixaOS: watch for new user accounts (shared drives)
-
-[Path]
-PathChanged=/etc/passwd
-Unit=niix-users-sync.service
-
-[Install]
-WantedBy=multi-user.target

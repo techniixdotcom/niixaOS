@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Get help
-Comment=Collect the logs that help find a problem into one file, to attach on niixa.org
-Exec=/usr/local/bin/niix-report --gui
-Icon=help-browser
-Terminal=false
-Categories=System;
-Keywords=help;support;logs;report;bug;problem;

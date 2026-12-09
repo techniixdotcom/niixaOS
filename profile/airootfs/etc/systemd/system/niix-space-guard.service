@@ -1,8 +1,0 @@
-[Unit]
-Description=niixaOS: keep the system drive from filling up
-
-[Service]
-Type=oneshot
-ExecStart=/usr/local/lib/niix-system/space-guard check
-Nice=10
-IOSchedulingClass=idle

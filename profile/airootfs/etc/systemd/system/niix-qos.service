@@ -1,9 +1,0 @@
-[Unit]
-Description=niixaOS bufferbloat fix: CAKE on the internet connection
-Documentation=man:tc-cake(8)
-After=NetworkManager.service
-
-[Service]
-Type=oneshot
-ExecStart=/usr/local/bin/niix-qos apply
-TimeoutStartSec=90

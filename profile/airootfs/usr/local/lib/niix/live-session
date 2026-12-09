@@ -1,4 +1,0 @@
-#!/bin/bash
-
-sleep 2
-exec /usr/bin/gtk-launch org.niixa.Installer >/dev/null 2>&1

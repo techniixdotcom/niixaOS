@@ -1,6 +1,0 @@
-[Unit]
-Description=niixaOS: give every user account access to the shared internal drives
-
-[Service]
-Type=oneshot
-ExecStart=/usr/local/bin/niix-ntfs sync-users

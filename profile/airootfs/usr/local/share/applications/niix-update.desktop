@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=niixaOS Update
-Comment=Update system, AUR and Flatpak apps and firmware - after checking Arch news
-Exec=niix-update-window
-Icon=software-update-available
-Terminal=false
-Categories=System;Settings;
-Keywords=update;upgrade;pacman;yay;flatpak;firmware;

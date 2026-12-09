@@ -1,2 +1,0 @@
-mkinitcpio-archiso
-pv

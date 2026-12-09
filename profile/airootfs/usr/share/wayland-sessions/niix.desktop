@@ -1,9 +1,0 @@
-[Desktop Entry]
-Name=niixaOS
-Comment=niixaOS's desktop (GNOME, laid out like Windows 11): the taskbar and start menu along the bottom
-Exec=/usr/bin/gnome-session --session=niixaos
-TryExec=/usr/bin/gnome-session
-Type=Application
-DesktopNames=niixaOS;GNOME;
-X-GDM-SessionRegisters=true
-X-GDM-CanRunHeadless=true

@@ -1,9 +1,0 @@
-[Unit]
-Description=niixaOS: repair what made the automatic update fail, try again, else tell the desktop
-
-[Service]
-Type=oneshot
-ExecStart=/usr/local/lib/niix-system/update-repair
-TimeoutStartSec=2h
-Nice=10
-IOSchedulingClass=idle

@@ -1,6 +1,0 @@
-[Unit]
-Description=niixaOS: switch between the desktop and Steam TV mode (%i)
-
-[Service]
-Type=oneshot
-ExecStart=/usr/local/lib/niix-system/session-switch %i

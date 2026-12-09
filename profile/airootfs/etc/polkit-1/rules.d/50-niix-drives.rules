@@ -1,8 +1,0 @@
-polkit.addRule(function(action, subject) {
-    if ((action.id == "org.freedesktop.udisks2.filesystem-mount-system" ||
-         action.id == "org.freedesktop.udisks2.filesystem-mount") &&
-        subject.local == true && subject.active == true &&
-        subject.isInGroup("wheel")) {
-        return polkit.Result.YES;
-    }
-});

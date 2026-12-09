@@ -1,9 +1,0 @@
-[Trigger]
-Type = Package
-Operation = Upgrade
-Target = *
-
-[Action]
-Description = Saving the system as it is now, bootable from the boot menu...
-When = PreTransaction
-Exec = /usr/local/lib/niix-system/boot-snapshots take
